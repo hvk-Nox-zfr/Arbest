@@ -168,6 +168,18 @@ const THREE_URL = 'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.mi
 // REGISTRE DES JEUX ET CATÉGORIES
 // ============================================================
 const GAMES_REGISTRY = {
+  potager: {
+    title: 'POTAGER VS MOMIES',
+    badge: 'DÉFENSE 2D',
+    category: 'action',
+    desc: 'Plante des légumes-guerriers, ramasse les lumières et repousse les momies, vampires et golems avant qu\'ils n\'atteignent ta maison !',
+    script: 'js/games/potager.js',
+    initFn: 'startPotagerGame',
+    controls: 'Clic : choisir une graine puis planter | Clic sur les lumières : les ramasser | 1-8 : choisir | X : pelle | P : pause',
+    needs3D: false,
+    disabled: false,
+    isNew: true
+  },
   Giragame: {
     title: 'Gira Game',
     badge: '2D',
@@ -202,7 +214,7 @@ const GAMES_REGISTRY = {
     controls: 'Clic : déplacer une balle | R : recommencer',
     needs3D: false,
     disabled: false,
-    isNew: true
+    isNew: false
   },
   morpion: {
     title: 'MORPION',
@@ -214,7 +226,7 @@ const GAMES_REGISTRY = {
     controls: 'Clic : placer votre symbole | En ligne : échangez les codes de connexion',
     needs3D: false,
     disabled: false,
-    isNew: true
+    isNew: false
   },
   horreur: {
   title: 'LABO 7',
@@ -226,7 +238,7 @@ const GAMES_REGISTRY = {
   controls: 'ZQSD : bouger | Souris : regarder | Maj : courir | F : lampe | E : se cacher',
   needs3D: false,
   disabled: false,
-  isNew: true
+  isNew: false
 },
   barber: {
   title: 'Barber',
@@ -238,7 +250,7 @@ const GAMES_REGISTRY = {
   controls: 'Clic / doigt maintenu : couper | Boutique : acheter du matériel | 1-2-3 : outils',
   needs3D: false,
   disabled: false,
-  isNew: true
+  isNew: false
 },
   trounoir: {
     title: 'Trou Noir',
@@ -250,7 +262,7 @@ const GAMES_REGISTRY = {
     controls: 'Souris : dirige ton trou noir',
     needs3D: true,
     disabled: false,
-    isNew: true
+    isNew: false
   },
   stickman: {
     title: 'Stickman',
@@ -262,7 +274,7 @@ const GAMES_REGISTRY = {
     controls: 'click : choisir une direction d\'histoire',
     needs3D: true,
     disabled: false,
-    isNew: true
+    isNew: false
   },
   ropeswing: {
     title: 'Ropeswing',
@@ -274,7 +286,7 @@ const GAMES_REGISTRY = {
     controls: 'click : s\'accrocher',
     needs3D: true,
     disabled: false,
-    isNew: true
+    isNew: false
   },
   orbit: {
     title: 'Orbit',
@@ -286,7 +298,7 @@ const GAMES_REGISTRY = {
     controls: 'click : change d\'orbit',
     needs3D: true,
     disabled: false,
-    isNew: true
+    isNew: false
   },
   toxerstack: {
     title: 'Tower Stack',
@@ -298,7 +310,7 @@ const GAMES_REGISTRY = {
     controls: 'click : poser un bloc | espace : recommencer',
     needs3D: true,
     disabled: false,
-    isNew: true
+    isNew: false
   },
   horror: {
     title: 'PATIENTE 13',
@@ -308,7 +320,7 @@ const GAMES_REGISTRY = {
     script: 'js/games/horror.js',
     initFn: 'startHorrorGame',
     controls: "ZQSD : bouger | Souris : regarder | Maj : courir | F : lampe | E : se cacher",
-    needs3D: true
+    needs3D: false
   },
   gta: {
     title: 'GTA OU PAS',
@@ -330,7 +342,7 @@ const GAMES_REGISTRY = {
     script: 'js/games/skyline.js',
     initFn: 'startSkylineGame',
     controls: 'Glisse (ou flèches / ZQSD) : changer de voie, sauter, glisser',
-    needs3D: true
+    needs3D: false
   },
   snake: {
     title: 'SNAKE DOG',
@@ -458,8 +470,8 @@ const GAMES_REGISTRY = {
     badge: 'SURVIE',
     category: 'action',
     desc: 'Survis à des vagues sans fin, monte de niveau et choisis tes améliorations.',
-    script: 'js/games/survivors.js',
-    initFn: 'startSurvivorGame',
+    script: 'js/games/neon-survivor.js',
+    initFn: 'startNeonSurvivorGame',
     controls: 'ZQSD / flèches : se déplacer — tir automatique'
   },
   quiz: {
