@@ -1,7 +1,7 @@
 /* ============================================================
    ARBEST CITY — GTA-like 3D en monde ouvert (Three.js r128)
    Fichier : js/games/gta.js   |   Init : startGTAGame()
-   v16 : chutes plus franches, ombres portées réelles et façades 3D
+   v29 : continuité des avatars, chute visuelle sans retour au mannequin et accessoire main
    ============================================================ */
 function startGTAGame() {
   'use strict';
@@ -43,7 +43,10 @@ function startGTAGame() {
   if (scanEl) scanEl.style.display = 'none';
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: qHigh, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(1);
+  // Résolution réelle plus élevée sur ordinateur : le canvas garde son format 960x540
+  // logique, mais rend jusqu'à 2x plus de pixels pour éviter le flou d'agrandissement.
+  const renderScale = qHigh ? Math.min(2, Math.max(1, window.devicePixelRatio || 1)) : 1;
+  renderer.setPixelRatio(renderScale);
   renderer.setSize(960, 540, false);
   renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -54,16 +57,16 @@ function startGTAGame() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   const aniso = Math.min(8, +renderer.capabilities.getMaxAnisotropy() || 1);
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(65, 960 / 540, 0.6, 1800);
+  const camera = new THREE.PerspectiveCamera(65, 960 / 540, 0.6, 3200);
   const skyCol = new THREE.Color(0x87c3ff);
   scene.background = skyCol;
-  scene.fog = new THREE.Fog(0xbcd4ee, 160, 760);
+  scene.fog = new THREE.Fog(0xbcd4ee, 320, 1900);
   const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x7a786d, 1.15); scene.add(hemi);
   const ambientFill = new THREE.AmbientLight(0xffffff, 0.85); scene.add(ambientFill);
   const sun = new THREE.DirectionalLight(0xfff0d8, 2.4);
   sun.position.set(120, 200, 80); scene.add(sun); scene.add(sun.target);
   if (useRealShadows) {
-    sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+    sun.castShadow = true; sun.shadow.mapSize.set(qHigh ? 3072 : 2048, qHigh ? 3072 : 2048);
     const sc = sun.shadow.camera;
     // Frustum large et centré sur le joueur dans afterCamera() : les bâtiments,
     // les véhicules et les personnages proches restent dans la carte d'ombres.
@@ -469,6 +472,11 @@ function startGTAGame() {
     disposables.push(facade[k].mat); envMats.push(facade[k].mat);
   }
   const leafB = new Batch();
+  // Les couronnes d'arbres utilisent maintenant des volumes 3D groupés,
+  // séparés des cartes de feuilles réservées aux palmiers.
+  const canopyB = new Batch();
+  const canopyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.98, metalness: 0.0 });
+  disposables.push(canopyMat); envMats.push(canopyMat);
   const leafMap = leafTex();
   const leafMat = new THREE.MeshStandardMaterial({ map: leafMap, alphaTest: 0.5, side: THREE.DoubleSide, vertexColors: true, roughness: 0.85 });
   disposables.push(leafMap, leafMat); envMats.push(leafMat);
@@ -492,6 +500,29 @@ function startGTAGame() {
   const RW = [38, 12, 18, 26, 18, 18, 26, 18, 12, 38];      // largeur des routes (0 et 9 = autoroute)
   const mkLines = bw => { const xs = [0]; for (let i = 0; i < bw.length; i++) xs.push(xs[i] + RW[i] / 2 + bw[i] + RW[i + 1] / 2); const c = xs[xs.length - 1] / 2; return xs.map(v => v - c); };
   const XS = mkLines(BWX), ZS = mkLines(BWZ), HALF = XS[NX], LIM = HALF + 360;
+  // L'île jouable dépasse maintenant le noyau urbain : la ville reste centrée,
+  // mais le littoral et les nouveaux reliefs forment un seul espace explorable.
+  const WORLD_LIMIT = 1300; // réserve de marge pour la navigation autour des biomes extérieurs
+  const coastRadius = a => 1390 + 58 * Math.sin(3 * a + 0.65) + 31 * Math.sin(7 * a + 1.7) + 17 * Math.sin(13 * a + 0.2);
+  const smooth01 = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+  // Relief montagneux jouable au nord-ouest : les routes et le sol utilisent
+  // exactement la même fonction de hauteur pour éviter les personnages flottants.
+  function mountainHeight(x, z) {
+    const dx = (x + 665) / 305, dz = (z + 625) / 335;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    if (d >= 1.06) return 0;
+    const env = Math.pow(smooth01((1.06 - d) / 1.06), 1.12);
+    const p1 = Math.exp(-(((x + 710) / 105) ** 2 + ((z + 650) / 125) ** 2) * 1.2);
+    const p2 = Math.exp(-(((x + 560) / 115) ** 2 + ((z + 555) / 100) ** 2) * 1.35);
+    const ridge = 0.5 + 0.25 * Math.sin(x * 0.043 + Math.sin(z * 0.021) * 2.1) + 0.25 * Math.cos(z * 0.039 - x * 0.014);
+    const detail = 5.5 * Math.sin(x * 0.09 + z * 0.052) * Math.cos(z * 0.075 - x * 0.031);
+    return Math.max(0, env * (35 + 42 * ridge + 46 * p1 + 34 * p2 + detail));
+  }
+  function clampToIsland(x, z, margin) {
+    const a = Math.atan2(z, x), r = Math.hypot(x, z), maxR = coastRadius(a) - (margin || 34);
+    if (r <= maxR) return [x, z];
+    const k = maxR / Math.max(r, 1e-5); return [x * k, z * k];
+  }
   const RAMPS = [2, 6];
   const rclass = w => (w >= 36 ? 'hw' : w >= 24 ? 'av' : w >= 16 ? 'st' : 'ln');
   const RSPEED = { hw: 30, av: 17, st: 12, ln: 9 };
@@ -722,8 +753,71 @@ function startGTAGame() {
     return f;
   }
   function addBuilding(x0, x1, z0, z1, h, style, tint, o) {
+    const before = importedCitySlots.length;
     addBuildingBase(x0, x1, z0, z1, h, style, tint, o);
-    try { buildingExtras(x0, x1, z0, z1, h, style, o); } catch (e) {}
+    // Les immeubles remplacés par des GLB reçoivent leurs détails dans le modèle lui-même.
+    if (importedCitySlots.length === before) { try { buildingExtras(x0, x1, z0, z1, h, style, o); } catch (e) {} }
+  }
+
+  // Maisons GLB externes avec fallback local : le jeu reste jouable si le CDN
+  // est indisponible. Les modèles importés sont des shells 3D, pas des façades-image.
+  const importedHouseSlots = [];
+  // Modèles 3D CC0 réellement publiés (Kenney / TGE) et voiture détaillée CC0.
+  // Les fallbacks locaux restent visibles tant que les GLB ne sont pas chargés.
+  const importedTreeSlots = [];
+  const importedCitySlots = [];
+  const treeFallbackMats = {
+    bark: new THREE.MeshStandardMaterial({ color: lin(0x62452f), roughness: 0.96 }),
+    leafA: new THREE.MeshStandardMaterial({ color: lin(0x2f7137), roughness: 0.92 }),
+    leafB: new THREE.MeshStandardMaterial({ color: lin(0x4c8a42), roughness: 0.9 })
+  };
+  disposables.push(...Object.values(treeFallbackMats));
+  function addTreeAssetSlot(x, z, sc, type) {
+    const root = new THREE.Group(); root.position.set(x, 0.18, z);
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.23 * sc, 0.38 * sc, 3.3 * sc, 10), treeFallbackMats.bark);
+    trunk.position.y = 1.65 * sc; trunk.castShadow = !!useRealShadows; root.add(trunk);
+    if (type === 'palm') {
+      for (let k = 0; k < 7; k++) {
+        const a = k / 7 * TAU, frond = new THREE.Mesh(new THREE.ConeGeometry(0.38 * sc, 4.7 * sc, 5), treeFallbackMats.leafA);
+        frond.position.set(Math.cos(a) * 1.35 * sc, 4.1 * sc, Math.sin(a) * 1.35 * sc);
+        frond.rotation.z = Math.cos(a) * 0.72; frond.rotation.x = Math.sin(a) * 0.72; frond.castShadow = !!useRealShadows; root.add(frond);
+      }
+    } else {
+      const clusters = [[0,4.7,0,2.4],[ -1.05,4.25,.25,1.7],[1.0,4.35,-.2,1.75],[.1,5.55,.3,1.6],[.1,3.8,.85,1.55]];
+      clusters.forEach((v,i)=>{ const leaf = new THREE.Mesh(new THREE.SphereGeometry(v[3]*sc, 12, 9), i%2?treeFallbackMats.leafB:treeFallbackMats.leafA); leaf.position.set(v[0]*sc,v[1]*sc,v[2]*sc); leaf.scale.set(1,0.82,0.92); leaf.castShadow=!!useRealShadows; leaf.receiveShadow=!!useRealShadows; root.add(leaf); });
+    }
+    scene.add(root); importedTreeSlots.push({ root, x, z, sc, type });
+    return root;
+  }
+  const houseFallbackMats = {
+    wall: new THREE.MeshStandardMaterial({ color: lin(0xd8d0c0), roughness: 0.92 }),
+    roof: new THREE.MeshStandardMaterial({ color: lin(0x65463b), roughness: 0.9 }),
+    frame: new THREE.MeshStandardMaterial({ color: lin(0xf0eee6), roughness: 0.7 }),
+    glass: new THREE.MeshStandardMaterial({ color: lin(0x526d7e), metalness: 0.08, roughness: 0.28 }),
+    door: new THREE.MeshStandardMaterial({ color: lin(0x68452e), roughness: 0.76 }),
+    dark: new THREE.MeshStandardMaterial({ color: lin(0x25282c), roughness: 0.85 })
+  };
+  disposables.push(...Object.values(houseFallbackMats));
+  function addImportedHouse(r, front, style) {
+    const x0 = r[0], x1 = r[1], z0 = r[2], z1 = r[3], w = x1 - x0, d = z1 - z0;
+    const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+    const yaw = front === '-z' ? Math.PI : front === '+x' ? Math.PI / 2 : front === '-x' ? -Math.PI / 2 : 0;
+    const root = new THREE.Group(); root.position.set(cx, 0.18, cz); root.rotation.y = yaw; scene.add(root);
+    const fallback = new THREE.Group(); root.add(fallback);
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(Math.max(7, w - 0.8), 5.7, Math.max(6, d - 0.8)), houseFallbackMats.wall); wall.position.y = 2.85; wall.castShadow = !!useRealShadows; wall.receiveShadow = !!useRealShadows; fallback.add(wall);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.68, 1.9, 4), houseFallbackMats.roof); roof.position.y = 6.65; roof.rotation.y = Math.PI / 4; roof.castShadow = !!useRealShadows; fallback.add(roof);
+    const fw = Math.max(6, w - 1.2), fd = Math.max(5, d - 1.2), frontZ = fd / 2 + 0.035;
+    for (const sx of [-1, 1]) {
+      const windowMesh = new THREE.Mesh(new THREE.BoxGeometry(Math.min(1.5, fw * 0.22), 1.15, 0.09), houseFallbackMats.glass);
+      windowMesh.position.set(sx * fw * 0.25, 3.65, frontZ); fallback.add(windowMesh);
+      for (const ox of [-1, 1]) { const frame = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.28, 0.12), houseFallbackMats.frame); frame.position.set(sx * fw * 0.25 + ox * 0.76, 3.65, frontZ + 0.02); fallback.add(frame); }
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.08, 0.18), houseFallbackMats.frame); sill.position.set(sx * fw * 0.25, 3.02, frontZ + 0.03); fallback.add(sill);
+    }
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.25, 0.11), houseFallbackMats.door); door.position.set(0, 1.125, frontZ + 0.025); fallback.add(door);
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), houseFallbackMats.frame); knob.position.set(0.32, 1.1, frontZ + 0.1); fallback.add(knob);
+    const porch = new THREE.Mesh(new THREE.BoxGeometry(Math.min(w - 1, 5), 0.22, 1.25), houseFallbackMats.frame); porch.position.set(0, 0.22, fd / 2 + 0.58); fallback.add(porch);
+    addRect(x0, x1, z0, z1, 7.8);
+    importedHouseSlots.push({ root, fallback, w: w - 0.6, d: d - 0.6, front, style, x: cx, z: cz });
   }
   function buildingExtras(x0, x1, z0, z1, h, style, o) {
     if (typeof o !== 'object' || o === null) o = { noShop: !!o };
@@ -750,9 +844,16 @@ function startGTAGame() {
     const yb = o.yBase || 0, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, sx = x1 - x0, sz = z1 - z0, y0 = 0.18 + yb;
     const noShop = o.noShop || yb > 0, SF = noShop ? 0 : Math.min(4.6, h), F = facade[style].b, col = tint || 0xffffff;
     const faces = streetFaces(x0, x1, z0, z1), bodyH = h - SF, uo = Math.floor(wr() * 8) / 8;
-    const det = bodyH >= 8 && !o.noDetail && sx > 6 && sz > 6, inset = det ? 0.32 : 0;
+    const wantsRealBuilding = importedCitySlots.length < 20 && Math.hypot(cx - spawnPt.x, cz - spawnPt.z) < 330 && bodyH >= 12 && sx >= 15 && sz >= 13 && !o.noDetail && o.roof !== 'gable' && o.roof !== 'none';
+    const det = bodyH >= 8 && !o.noDetail && sx > 6 && sz > 6 && !wantsRealBuilding, inset = det ? 0.32 : 0;
     if (!noShop) shopB.box(cx, y0 + SF / 2, cz, sx, SF, sz, pick(SHOP_TINTS), { tu: 8, tv: SF, uo: Math.floor(wr() * 4) / 4 });
-    if (bodyH > 0) F.box(cx, y0 + SF + bodyH / 2, cz, sx - inset * 2, bodyH, sz - inset * 2, col, { tu: 32, tv: 32, uo, vo: 0, shade: 1 });
+    if (bodyH > 0 && wantsRealBuilding) {
+      const root = new THREE.Group(); root.position.set(cx, y0 + SF, cz);
+      const fallbackMat = new THREE.MeshStandardMaterial({ color: lin(col), roughness: 0.9, metalness: 0.02 }); disposables.push(fallbackMat);
+      const fallback = new THREE.Mesh(new THREE.BoxGeometry(Math.max(4, sx - 0.55), bodyH, Math.max(4, sz - 0.55)), fallbackMat);
+      fallback.position.y = bodyH / 2; fallback.castShadow = !!useRealShadows; fallback.receiveShadow = !!useRealShadows; root.add(fallback); scene.add(root);
+      importedCitySlots.push({ root, fallback, w: Math.max(4, sx - 0.55), d: Math.max(4, sz - 0.55), h: bodyH, style, x: cx, z: cz, seed: importedCitySlots.length });
+    } else if (bodyH > 0) F.box(cx, y0 + SF + bodyH / 2, cz, sx - inset * 2, bodyH, sz - inset * 2, col, { tu: 32, tv: 32, uo, vo: 0, shade: 1 });
     if (det) BLD.push({ x0, x1, z0, z1, cx, cz, y0: y0 + SF, h: bodyH, style, tint: col, front: o.front || null, shopY: y0, shopH: noShop ? 0 : SF, seed: (wr() * 1000) | 0, det: null });
     if (style !== 'glass') {
       if (!noShop) plainB.box(cx, y0 + SF + 0.12, cz, sx + 0.4, 0.4, sz + 0.4, 0xcfc9bd);
@@ -824,27 +925,54 @@ function startGTAGame() {
     for (let i = 0; i < seg; i++) { const j = (i + 1) % seg; T.push([i * 2, j * 2, j * 2 + 1], [i * 2, j * 2 + 1, i * 2 + 1]); }
     B.emit(V, T, col, c => { const wx = c[0] - x0, wy = c[1] - y0, wz = c[2] - z0, d = wx * ux + wy * uy + wz * uz; return [wx - d * ux, wy - d * uy, wz - d * uz]; });
   }
-  function addTree(x, z, s) {
-    const h = (3.4 + wr() * 1.2) * s, lean = (wr() - 0.5) * 0.6, tc = hex2rgb(0x4a3a2b), tx = x + lean * 0.5, tz = z + lean * 0.35, cy = 0.18 + h;
-    branch(plainB, x, 0.18, z, tx, cy, tz, 0.3 * s, 0.15 * s, tc);
-    const nb = 4 + ((wr() * 3) | 0);
-    for (let k = 0; k < nb; k++) {
-      const a = wr() * TAU, el = 0.5 + wr() * 0.7, len = (1.6 + wr() * 1.4) * s, ce = Math.cos(el), by = cy - 0.4 * s;
-      branch(plainB, tx, by, tz, tx + Math.cos(a) * len * ce, by + Math.sin(el) * len, tz + Math.sin(a) * len * ce, 0.1 * s, 0.035 * s, tc);
+  function addTree(x, z, sc) {
+    if (importedTreeSlots.length < 32 && Math.hypot(x - spawnPt.x, z - spawnPt.z) < 235) {
+      addTreeAssetSlot(x, z, sc, 'oak'); addRect(x - 0.55, x + 0.55, z - 0.55, z + 0.55, 5); return;
     }
-    const Rr = 2.6 * s, cy2 = cy + 1.7 * s, tint = pick([[1, 1, 0.9], [0.85, 1, 0.75], [0.95, 1, 0.8], [1.15, 0.95, 0.55], [0.8, 0.95, 0.7]]);
-    for (let k = 0; k < 34; k++) {
-      let px, py, pz; do { px = wr() * 2 - 1; py = wr() * 2 - 1; pz = wr() * 2 - 1; } while (px * px + py * py + pz * pz > 1);
-      const cx = tx + px * Rr, cyy = cy2 + py * Rr * 0.8, cz = tz + pz * Rr;
-      let nx = wr() * 2 - 1, ny = wr() * 2 - 1, nz = wr() * 2 - 1; const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
-      let ux = ny * 0 - nz * 1, uy = nz * 0 - nx * 0, uz = nx * 1 - ny * 0; const ul = Math.hypot(ux, uy, uz) || 1; ux /= ul; uy /= ul; uz /= ul;
-      const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux, sz = (1.1 + wr() * 0.9) * s;
-      const lt = 0.78 + (py * 0.5 + 0.5) * 0.4, col = [s2l(tint[0] * lt), s2l(tint[1] * lt), s2l(tint[2] * lt)];
-      let sn = [px, py + 0.35, pz]; const sl = Math.hypot(sn[0], sn[1], sn[2]) || 1; sn = [sn[0] / sl, sn[1] / sl, sn[2] / sl];
-      leafB.quad([[cx - ux * sz - vx * sz, cyy - uy * sz - vy * sz, cz - uz * sz - vz * sz], [cx + ux * sz - vx * sz, cyy + uy * sz - vy * sz, cz + uz * sz - vz * sz],
-        [cx + ux * sz + vx * sz, cyy + uy * sz + vy * sz, cz + uz * sz + vz * sz], [cx - ux * sz + vx * sz, cyy - uy * sz + vy * sz, cz - uz * sz + vz * sz]], sn, col, [[0, 0], [1, 0], [1, 1], [0, 1]]);
+    const h = (3.4 + wr() * 1.2) * sc;
+    const lean = (wr() - 0.5) * 0.55;
+    const tx = x + lean * 0.5, tz = z + lean * 0.35, cy = 0.18 + h;
+    const bark = hex2rgb(pick([0x4a3828, 0x59432d, 0x6a5036]));
+    branch(plainB, x, 0.18, z, tx, cy, tz, 0.30 * sc, 0.15 * sc, bark);
+    // Quelques branches visibles sous le feuillage donnent une vraie profondeur au houppier.
+    for (let k = 0; k < 5; k++) {
+      const a = k / 5 * TAU + wr() * 0.25;
+      const len = (1.45 + wr() * 0.8) * sc;
+      branch(plainB, tx, cy - 0.38 * sc, tz,
+        tx + Math.cos(a) * len, cy + (0.25 + wr() * 0.45) * sc,
+        tz + Math.sin(a) * len, 0.095 * sc, 0.035 * sc, bark);
     }
-    treeExtra(x, z, tx, tz, cy2, Rr, s, tint);
+    const crownY = cy + 1.55 * sc, radius = 2.3 * sc;
+    const greens = [[0.10,0.30,0.105],[0.12,0.34,0.12],[0.15,0.37,0.13],[0.18,0.39,0.15],[0.09,0.27,0.09]];
+    // 8 volumes chevauchés, légèrement déformés et teintés séparément :
+    // la silhouette n'est plus composée de grands rectangles plats.
+    const clusters = [
+      [0, 0.10, 0, 1.00, 0.78, 0.92],
+      [-0.62, 0.02, 0.05, 0.70, 0.62, 0.74],
+      [0.58, 0.05, -0.12, 0.73, 0.64, 0.73],
+      [0.02, 0.02, 0.62, 0.72, 0.61, 0.68],
+      [-0.10, -0.02, -0.62, 0.72, 0.64, 0.69],
+      [-0.35, 0.52, -0.25, 0.62, 0.54, 0.61],
+      [0.42, 0.48, 0.28, 0.66, 0.55, 0.62],
+      [0.05, 0.58, 0.0, 0.62, 0.52, 0.63]
+    ];
+    for (let k = 0; k < clusters.length; k++) {
+      const q = clusters[k], c = greens[(k + ((wr() * greens.length) | 0)) % greens.length];
+      const tint = 0.82 + wr() * 0.28;
+      const col = [s2l(Math.min(1, c[0] * tint)), s2l(Math.min(1, c[1] * tint)), s2l(Math.min(1, c[2] * tint))];
+      canopyB.sphere(
+        tx + q[0] * radius, crownY + q[1] * radius * 0.68, tz + q[2] * radius,
+        radius * q[3], radius * q[4] * 0.88, radius * q[5], col, 9, 6, 0.10
+      );
+    }
+    // Petits bourgeons périphériques pour casser la forme trop régulière des sphères.
+    for (let k = 0; k < 9; k++) {
+      const a = wr() * TAU, r = radius * (0.58 + wr() * 0.34), yy = crownY + (wr() - 0.35) * radius * 0.85;
+      const c = greens[k % greens.length], tint = 0.78 + wr() * 0.32;
+      canopyB.sphere(tx + Math.cos(a) * r, yy, tz + Math.sin(a) * r,
+        0.50 * sc, 0.42 * sc, 0.48 * sc,
+        [s2l(c[0] * tint), s2l(c[1] * tint), s2l(c[2] * tint)], 7, 5, 0.08);
+    }
     addRect(x - 0.5, x + 0.5, z - 0.5, z + 0.5, 4);
   }
   function leafCard(cx, cy, cz, nx, ny, nz, sz, col, sn) {
@@ -855,13 +983,14 @@ function startGTAGame() {
       [cx + ux * sz + vx * sz, cy + uy * sz + vy * sz, cz + uz * sz + vz * sz], [cx - ux * sz + vx * sz, cy - uy * sz + vy * sz, cz - uz * sz + vz * sz]], sn, col, [[0, 0], [1, 0], [1, 1], [0, 1]]);
   }
   function treeExtra(x, z, tx, tz, cy2, Rr, sc, tint) {
-    plainB.cyl(x, 0.18, z, 0.46 * sc, 0.4 * sc, 0.3 * sc, 0.3 * sc, 0.5 * sc, 9, 0x3e3023);
-    for (let k = 0; k < 46; k++) {
-      let px, py, pz, q; do { px = dr() * 2 - 1; py = dr() * 2 - 1; pz = dr() * 2 - 1; q = px * px + py * py + pz * pz; } while (q > 1 || q < 0.25);
-      const m = Math.sqrt(q), rr = Rr * (0.82 + dr() * 0.3), cx = tx + px / m * rr, cyy = cy2 + py / m * rr * 0.78, cz = tz + pz / m * rr;
-      let nx = px / m, ny = py / m + 0.3, nz = pz / m; const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
-      const lt = (0.7 + (py * 0.5 + 0.5) * 0.45) * (0.9 + dr() * 0.2), hue = dr(), sz = (0.9 + dr() * 0.9) * sc;
-      leafCard(cx, cyy, cz, nx, ny, nz, sz, [s2l(tint[0] * lt * (0.92 + hue * 0.16)), s2l(tint[1] * lt), s2l(tint[2] * lt * (0.85 + hue * 0.3))], [nx, ny, nz]);
+    // Gardé pour compatibilité avec les anciens appels d'arbres : les détails
+    // secondaires sont désormais des grappes volumétriques, pas des billboards.
+    for (let k = 0; k < 6; k++) {
+      const a = k / 6 * TAU, r = Rr * (0.52 + wr() * 0.22), py = (wr() - 0.5) * Rr * 0.8;
+      const lt = 0.82 + wr() * 0.22;
+      canopyB.sphere(tx + Math.cos(a) * r, cy2 + py, tz + Math.sin(a) * r,
+        0.82 * sc, 0.64 * sc, 0.78 * sc,
+        [s2l(tint[0] * lt), s2l(tint[1] * lt), s2l(tint[2] * lt)], 8, 5, 0.08);
     }
   }
   function addTrafficLight(x, z, sx, sz, greenAxisX) {
@@ -1012,6 +1141,61 @@ function startGTAGame() {
       addTree(tx, tz, 0.9 + wr() * 0.6);
     }
     for (const s of [-1, 1]) { plainB.box(cx + s * 9, 0.7, cz + 2.2, 2, 0.12, 0.6, 0x7a5a3c); plainB.box(cx + s * 9, 1.1, cz + 2.5, 2, 0.5, 0.1, 0x7a5a3c); plainB.box(cx + s * 9 - 0.8, 0.45, cz + 2.2, 0.1, 0.5, 0.5, 0x333333); plainB.box(cx + s * 9 + 0.8, 0.45, cz + 2.2, 0.1, 0.5, 0.5, 0x333333); }
+
+    // Refonte visible du parc principal : abords pavés, jardin planté et abri-bus 3D.
+    if (bl.i === 2 && bl.j === 4) {
+      const plazaX = cx + 1.5, plazaZ = cz - 1.0;
+      plainB.cyl(plazaX, 0.18, plazaZ, 8.0, 8.0, 7.8, 7.8, 0.16, 40, 0xb9b8b2);
+      plainB.cyl(plazaX, 0.31, plazaZ, 6.7, 6.7, 6.6, 6.6, 0.07, 40, 0xd5d1c8);
+      // Assises et jardinières en pierre, en alternance autour de la fontaine existante.
+      for (let k = 0; k < 6; k++) {
+        const a = k / 6 * TAU, bx = plazaX + Math.cos(a) * 10.6, bz = plazaZ + Math.sin(a) * 10.6;
+        plainB.box(bx, 0.48, bz, 2.7, 0.38, 0.62, 0x8c8d89);
+        plainB.box(bx, 0.70, bz - 0.03, 2.55, 0.09, 0.55, 0x70543b);
+      }
+      for (const side of [-1, 1]) {
+        const px = cx - 17, pz = cz + side * 17;
+        plainB.box(px, 0.42, pz, 10.5, 0.48, 3.2, 0x777d70);
+        plainB.box(px, 0.69, pz, 10.0, 0.12, 2.7, 0x3f6840);
+        for (let k = 0; k < 7; k++) {
+          const fx = px - 4.2 + k * 1.4;
+          canopyB.sphere(fx, 1.05 + wr() * 0.18, pz + (wr() - 0.5) * 1.2, 0.48, 0.42, 0.46,
+            [s2l(0.13), s2l(0.34 + wr() * 0.08), s2l(0.12)], 7, 5, 0.05);
+        }
+        addRect(px - 5.3, px + 5.3, pz - 1.6, pz + 1.6, 1.0);
+      }
+      // Abribus contemporain : vitrage réel, montants métalliques, toit, banc et panneau.
+      const shelter = new THREE.Group();
+      const sx = cx + w * 0.39, sz = cz - 5.5;
+      shelter.position.set(sx, 0.18, sz);
+      const metal = new THREE.MeshStandardMaterial({ color: lin(0x303a42), metalness: 0.72, roughness: 0.32 });
+      const glass = new THREE.MeshPhysicalMaterial({ color: lin(0x9fc1d1), metalness: 0.08, roughness: 0.16, transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false });
+      const seat = new THREE.MeshStandardMaterial({ color: lin(0x76583d), roughness: 0.72 });
+      const signMat = new THREE.MeshStandardMaterial({ color: lin(0x173b4a), roughness: 0.55, metalness: 0.16 });
+      disposables.push(metal, glass, seat, signMat);
+      const part = (geo, material, x, y, z, cast=true, receive=true) => {
+        const mesh = new THREE.Mesh(geo, material); mesh.position.set(x, y, z);
+        mesh.castShadow = !!useRealShadows && cast; mesh.receiveShadow = !!useRealShadows && receive;
+        shelter.add(mesh); disposables.push(geo); return mesh;
+      };
+      // Structure d'environ 2,8 x 7,2 mètres.
+      for (const xx of [-1.25, 1.25]) for (const zz of [-3.15, 3.15])
+        part(new THREE.BoxGeometry(0.10, 2.55, 0.10), metal, xx, 1.28, zz);
+      part(new THREE.BoxGeometry(2.85, 0.16, 7.35), metal, 0, 2.58, 0);
+      part(new THREE.BoxGeometry(2.72, 0.07, 7.18), new THREE.MeshStandardMaterial({ color: lin(0x59636a), roughness: 0.7 }), 0, 2.69, 0);
+      // Panneau arrière et parois latérales vitrées, légèrement ajourées côté trottoir.
+      part(new THREE.BoxGeometry(0.045, 2.0, 6.05), glass, -1.20, 1.32, 0);
+      part(new THREE.BoxGeometry(2.35, 2.0, 0.045), glass, 0, 1.32, -3.08);
+      part(new THREE.BoxGeometry(2.35, 2.0, 0.045), glass, 0, 1.32, 3.08);
+      part(new THREE.BoxGeometry(1.75, 0.12, 5.45), seat, 0.36, 0.66, 0);
+      for (const zz of [-2.4, 2.4]) part(new THREE.BoxGeometry(0.10, 0.55, 0.10), metal, 0.36, 0.35, zz);
+      part(new THREE.BoxGeometry(0.9, 1.15, 0.07), signMat, 1.52, 1.75, 2.55);
+      part(new THREE.BoxGeometry(0.66, 0.04, 0.04), metal, 1.52, 2.39, 2.60);
+      scene.add(shelter);
+      addRect(sx - 1.45, sx + 1.45, sz - 3.7, sz + 3.7, 2.8);
+      // Bande de pavés guidant le passage vers l'abri.
+      plainB.box(sx - 3.8, 0.205, sz, 4.0, 0.035, 8.6, 0xbcb9b1);
+    }
   }
 
   function suburbLot(side, base, a0, wl, D, ix0, ix1, iz0, iz1) {
@@ -1019,7 +1203,7 @@ function startGTAGame() {
     const rect = (aa, bb, b0, b1) => { const p = tf(aa, b0), q = tf(bb, b1); return [Math.min(p[0], q[0]), Math.max(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[1], q[1])]; };
     const front = side === 'N' ? '-z' : side === 'S' ? '+z' : side === 'W' ? '-x' : '+x';
     const hd = 8 + wr() * 4, st = wr() < 0.5 ? 'stucco' : 'brick', R = rect(3.5, wl - 3.5, 8, 8 + hd);
-    addBuilding(R[0], R[1], R[2], R[3], 8, st, pick(TINTS[st]), { roof: 'gable', noShop: true, front, noTier: true });
+    addImportedHouse(R, front, st);
     if (wl > 19) {
       const G = rect(wl - 3.4, wl - 0.4, 8, 15), gx = (G[0] + G[1]) / 2, gz = (G[2] + G[3]) / 2;
       plainB.box(gx, 1.7, gz, G[1] - G[0], 3.4, G[3] - G[2], 0xe8e2d6); plainB.box(gx, 3.5, gz, G[1] - G[0] + 0.3, 0.2, G[3] - G[2] + 0.3, 0x6a6e74);
@@ -1101,9 +1285,9 @@ function startGTAGame() {
     else if (t === 'park') parkBlock(bl);
     else specialBlock(bl, t);
   }
+  { const pk = BL[2][4]; spawnPt = { x: pk.x1 - 2.5, z: pk.cz - 6 }; STARTER = { x: XS[3] - RW[3] / 4, z: pk.cz + 10, ang: 0 }; }
   for (let i = 0; i < NX; i++) for (let j = 0; j < NZ; j++) buildBlock(BL[i][j]);
   realismPass();
-  { const pk = BL[2][4]; spawnPt = { x: pk.x1 - 2.5, z: pk.cz - 6 }; STARTER = { x: XS[3] - RW[3] / 4, z: pk.cz + 10, ang: 0 }; }
 
   // ---------- Passe de réalisme : bornes, bancs, poubelles, jardinières, parcmètres, panneaux ----------
   function realismPass() {
@@ -1211,6 +1395,9 @@ function startGTAGame() {
     addRect(x - 0.4, x + 0.4, z - 0.4, z + 0.4, 3);
   }
   function addPalm(x, z, sc) {
+    if (importedTreeSlots.length < 44 && Math.hypot(x - spawnPt.x, z - spawnPt.z) < 280) {
+      addTreeAssetSlot(x, z, sc, 'palm'); addRect(x - 0.5, x + 0.5, z - 0.5, z + 0.5, 6); return;
+    }
     const h = (6.5 + dr() * 2.5) * sc, lean = (dr() - 0.5) * 1.6, tc = hex2rgb(0x7a5a3a), pts = [];
     for (let k = 0; k <= 4; k++) { const t = k / 4; pts.push([x + lean * t * t * 1.6, 0.18 + h * t, z + lean * 0.4 * t * t]); }
     for (let k = 0; k < 4; k++) branch(plainB, pts[k][0], pts[k][1], pts[k][2], pts[k + 1][0], pts[k + 1][1], pts[k + 1][2], 0.22 * sc - k * 0.03 * sc, 0.2 * sc - k * 0.03 * sc, tc);
@@ -1326,15 +1513,15 @@ function startGTAGame() {
       lampB.box(-768, 0.55, 40, 0.6, 0.5, 0.6, 0xff8a2a); glowPts.push([-768, 0.9, 40, 0]); addRect(-768.6, -767.4, 39.4, 40.6, 0.5); }
 
     // ----- plage (sud) : promenade en bois, palmiers, parasols, cabines, poste de secours -----
-    { const bz = LIM - 24;
+    { const bz = coastRadius(Math.PI / 2) - 200;
       plainB.box(0, 0.22, bz, 900, 0.16, 7, WOOD); for (let x = -445; x <= 445; x += 8) plainB.box(x, 0.05, bz + 3.4, 0.3, 0.4, 0.3, 0x4a3626);
       mapShapes.push({ rect: [-450, bz - 3, 900, 6], c: '#8a6a45' });
       for (let x = -430; x <= 430; x += 26) addPalm(x + dr() * 6, bz - 7, 0.9 + dr() * 0.4);
       const ucol = [0xe74c3c, 0x3498db, 0xf1c40f, 0x2ecc71, 0xffffff, 0xe67e22];
-      for (let k = 0; k < 34; k++) { const ux = -330 + dr() * 660, uz = LIM + 6 + dr() * 14, c = ucol[(dr() * 6) | 0]; plainB.cyl(ux, 0.04, uz, 0.04, 0.04, 0.04, 0.04, 2.3, 5, 0xcfd3d8); plainB.cyl(ux, 2.0, uz, 1.7, 1.7, 0.06, 0.06, 0.5, 10, c); plainB.box(ux + 1.5, 0.25, uz + 0.4, 0.8, 0.2, 1.8, 0xf2f2f2); }
-      for (let k = 0; k < 7; k++) { const hx = -300 + k * 100 + dr() * 20, c = ucol[k % 6]; plainB.box(hx, 1.2, LIM - 8, 3.2, 2.4, 3, c); plainB.box(hx, 2.55, LIM - 8, 3.6, 0.2, 3.4, 0xf2f2f2); plainB.box(hx, 1.0, LIM - 6.45, 1.0, 1.9, 0.08, 0x3a2a1c); addRect(hx - 1.7, hx + 1.7, LIM - 9.6, LIM - 6.4, 2.6); }
-      for (const lx of [-180, 60, 250]) { for (const sx of [-1, 1]) for (const sz of [-1, 1]) plainB.box(lx + sx * 1.2, 1.3, LIM + 10 + sz * 1.2, 0.18, 2.6, 0.18, 0xf2f2f2); plainB.box(lx, 2.8, LIM + 10, 3.2, 0.2, 3.2, 0xe74c3c); plainB.box(lx, 3.5, LIM + 10, 3, 1.1, 0.1, 0xe74c3c); addRect(lx - 1.6, lx + 1.6, LIM + 8.4, LIM + 11.6, 3); }
-      for (const vx of [-90, 150]) { for (const e of [-3.5, 3.5]) plainB.box(vx + e, 1.4, LIM + 18, 0.12, 2.8, 0.12, 0xcfd3d8); plainB.box(vx, 2.2, LIM + 18, 7, 1.2, 0.04, 0xf2f2f2); } }
+      for (let k = 0; k < 34; k++) { const ux = -330 + dr() * 660, uz = bz + 30 + dr() * 14, c = ucol[(dr() * 6) | 0]; plainB.cyl(ux, 0.04, uz, 0.04, 0.04, 0.04, 0.04, 2.3, 5, 0xcfd3d8); plainB.cyl(ux, 2.0, uz, 1.7, 1.7, 0.06, 0.06, 0.5, 10, c); plainB.box(ux + 1.5, 0.25, uz + 0.4, 0.8, 0.2, 1.8, 0xf2f2f2); }
+      for (let k = 0; k < 7; k++) { const hx = -300 + k * 100 + dr() * 20, c = ucol[k % 6]; plainB.box(hx, 1.2, bz + 16, 3.2, 2.4, 3, c); plainB.box(hx, 2.55, bz + 16, 3.6, 0.2, 3.4, 0xf2f2f2); plainB.box(hx, 1.0, bz + 17.55, 1.0, 1.9, 0.08, 0x3a2a1c); addRect(hx - 1.7, hx + 1.7, bz + 14.4, bz + 17.6, 2.6); }
+      for (const lx of [-180, 60, 250]) { for (const sx of [-1, 1]) for (const sz of [-1, 1]) plainB.box(lx + sx * 1.2, 1.3, bz + 26 + sz * 1.2, 0.18, 2.6, 0.18, 0xf2f2f2); plainB.box(lx, 2.8, bz + 26, 3.2, 0.2, 3.2, 0xe74c3c); plainB.box(lx, 3.5, bz + 26, 3, 1.1, 0.1, 0xe74c3c); addRect(lx - 1.6, lx + 1.6, bz + 24.4, bz + 27.6, 3); }
+      for (const vx of [-90, 150]) { for (const e of [-3.5, 3.5]) plainB.box(vx + e, 1.4, bz + 34, 0.12, 2.8, 0.12, 0xcfd3d8); plainB.box(vx, 2.2, bz + 34, 7, 1.2, 0.04, 0xf2f2f2); } }
 
     // ----- phare (nord-est) -----
     addLighthouse(LIM - 70, -(LIM - 70));
@@ -1346,6 +1533,7 @@ function startGTAGame() {
       if (x > 720 && z > -330 && z < 160) return true;
       if (x < -735) return true;
       if (z < -690 && Math.abs(x + 120) < 90) return true;
+      if (Math.hypot((x + 665) / 305, (z + 625) / 335) < 1.12) return true;
       return false;
     };
     let nf = 0;
@@ -1443,18 +1631,39 @@ function startGTAGame() {
   buildOuterWorld();
 
   // ---------- Terrain, mer, plage, collines ----------
-  const groundMap = grassTex(); groundMap.repeat.set((2 * LIM + 60) / 8, (2 * LIM + 60) / 8);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(2 * LIM + 60, 2 * LIM + 60), new THREE.MeshStandardMaterial({ map: groundMap, roughness: 1 }));
-  ground.rotation.x = -Math.PI / 2;
+  // Sol insulaire à côte irrégulière : fini le grand carré d'herbe qui coupe la mer.
+  const groundMap = grassTex(); groundMap.wrapS = groundMap.wrapT = THREE.RepeatWrapping;
+  groundMap.repeat.set(1, 1);
+  function radialIslandGeometry(innerT, outerT, rings, segments, y) {
+    const g = new THREE.BufferGeometry(), pos = [], uv = [], idx = [];
+    for (let r = 0; r <= rings; r++) {
+      const t = innerT + (outerT - innerT) * (r / rings);
+      for (let j = 0; j <= segments; j++) {
+        const a = j / segments * TAU, rr = coastRadius(a) * t;
+        const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
+        pos.push(x, y, z); uv.push(x / 8, z / 8);
+      }
+    }
+    for (let r = 0; r < rings; r++) for (let j = 0; j < segments; j++) {
+      const a = r * (segments + 1) + j, b = a + segments + 1;
+      idx.push(a, b + 1, b, a, a + 1, b + 1);
+    }
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx); g.computeVertexNormals(); return g;
+  }
+  const ground = new THREE.Mesh(radialIslandGeometry(0, 0.956, 32, 240, 0.005), new THREE.MeshStandardMaterial({ map: groundMap, roughness: 1 }));
+  const coastSandMat = new THREE.MeshStandardMaterial({ color: lin(0xd8c49a), roughness: 1 });
+  const coastSand = new THREE.Mesh(radialIslandGeometry(0.94, 1.0, 9, 240, 0.012), coastSandMat);
   const seaMat = new THREE.MeshStandardMaterial({ color: lin(0x1d6a96), roughness: 0.15, metalness: 0.3 });
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), seaMat);
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(8000, 8000), seaMat);
   sea.rotation.x = -Math.PI / 2; sea.position.y = -0.8;
-  if (useRealShadows) ground.receiveShadow = true;
-  disposables.push(ground.geometry, ground.material, sea.geometry, seaMat, groundMap); envMats.push(seaMat);
-  scene.add(ground); scene.add(sea);
-  { const SAND = 0xdcca98, sb = LIM + 30;
-    plainB.flat(0, 0.04, -(LIM + 7), 2 * sb, 46, SAND); plainB.flat(0, 0.04, LIM + 7, 2 * sb, 46, SAND);
-    plainB.flat(-(LIM + 7), 0.04, 0, 46, 2 * (LIM - 16), SAND); plainB.flat(LIM + 7, 0.04, 0, 46, 2 * (LIM - 16), SAND); }
+  if (useRealShadows) { ground.receiveShadow = true; coastSand.receiveShadow = true; }
+  disposables.push(ground.geometry, ground.material, coastSand.geometry, coastSand.material, sea.geometry, seaMat, groundMap); envMats.push(seaMat);
+  scene.add(ground); scene.add(coastSand); scene.add(sea);
+  const coastOutline = [];
+  for (let i = 0; i < 180; i++) { const a = i / 180 * TAU, rr = coastRadius(a); coastOutline.push([Math.cos(a) * rr, Math.sin(a) * rr]); }
+  mapShapes.push({ poly: coastOutline, c: '#5d9860' });
   const hillB = new Batch();
   for (const lay of [[LIM * 1.42 + 220, 1.6, 0.0], [LIM * 1.42 + 320, 2.4, 2.0]]) {
     const segs = 160, V = [], T = [], r0 = lay[0];
@@ -1468,11 +1677,107 @@ function startGTAGame() {
   const hillMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
   disposables.push(hillMat);
   scene.add(hillB.mesh(hillMat, false, false));
+
+  // Biome montagne : relief maillé, route sinueuse, pins, rochers et belvédère.
+  {
+    const x0 = -1000, x1 = -320, z0 = -1000, z1 = -245, nx = 96, nz = 104;
+    const V = [], C = [], UV = [], I = [], H = [];
+    for (let iz = 0; iz <= nz; iz++) for (let ix = 0; ix <= nx; ix++) {
+      const x = lerp(x0, x1, ix / nx), z = lerp(z0, z1, iz / nz), y = mountainHeight(x, z);
+      V.push(x, y, z); H.push(y); UV.push(x / 24, z / 24);
+      const rock = smooth01((y - 55) / 75), grass = [0.20, 0.34, 0.17], stone = [0.39, 0.41, 0.40];
+      C.push(lerp(grass[0], stone[0], rock), lerp(grass[1], stone[1], rock), lerp(grass[2], stone[2], rock));
+    }
+    for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) {
+      const a = iz * (nx + 1) + ix, b = a + nx + 1;
+      // Ne pas dessiner le rectangle plat autour du relief : le gazon de l'île
+      // reste visible sous le bord naturel de la montagne.
+      const hmax = Math.max(H[a], H[a + 1], H[b], H[b + 1]);
+      if (hmax < 1.15) continue;
+      I.push(a, b, b + 1, a, b + 1, a + 1);
+    }
+    const mg = new THREE.BufferGeometry();
+    mg.setAttribute('position', new THREE.Float32BufferAttribute(V, 3));
+    mg.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    mg.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2));
+    mg.setIndex(I); mg.computeVertexNormals();
+    const mm = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.98, flatShading: false });
+    const mountain = new THREE.Mesh(mg, mm); mountain.receiveShadow = !!useRealShadows; mountain.castShadow = !!useRealShadows;
+    scene.add(mountain); disposables.push(mg, mm);
+
+    const addMountainRoad = (pts, halfWidth, color) => {
+      const B = new Batch();
+      for (let k = 0; k < pts.length - 1; k++) {
+        const a = pts[k], b = pts[k + 1], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz) || 1;
+        const nxr = -dz / L, nzr = dx / L;
+        const p0 = [a[0] + nxr * halfWidth, mountainHeight(a[0] + nxr * halfWidth, a[1] + nzr * halfWidth) + 0.28, a[1] + nzr * halfWidth];
+        const p1 = [a[0] - nxr * halfWidth, mountainHeight(a[0] - nxr * halfWidth, a[1] - nzr * halfWidth) + 0.28, a[1] - nzr * halfWidth];
+        const p2 = [b[0] - nxr * halfWidth, mountainHeight(b[0] - nxr * halfWidth, b[1] - nzr * halfWidth) + 0.28, b[1] - nzr * halfWidth];
+        const p3 = [b[0] + nxr * halfWidth, mountainHeight(b[0] + nxr * halfWidth, b[1] + nzr * halfWidth) + 0.28, b[1] + nzr * halfWidth];
+        const u0 = k * L / 8, u1 = u0 + L / 8;
+        B.quad([p0, p1, p2, p3], [0, 1, 0], hex2rgb(color), [[0, u0], [1, u0], [1, u1], [0, u1]]);
+      }
+      const mesh = B.mesh(roadMat, false, true); mesh.receiveShadow = !!useRealShadows; scene.add(mesh);
+    };
+    const road = [];
+    for (let k = 0; k <= 64; k++) {
+      const t = k / 64;
+      road.push([-485 - 205 * t + 22 * Math.sin(t * Math.PI * 3), -468 - 192 * t + 40 * Math.sin(t * Math.PI * 2)]);
+    }
+    addMountainRoad(road, 4.1, 0x777a78);
+    const loopRoad = [];
+    for (let k = 0; k <= 88; k++) {
+      const a = k / 88 * TAU, rr = 118 + 10 * Math.sin(3 * a + 0.5);
+      loopRoad.push([-665 + Math.cos(a) * rr, -625 + Math.sin(a) * rr * 0.92]);
+    }
+    addMountainRoad(loopRoad, 3.2, 0x777a78);
+    mapShapes.push({ line: road, w: 8, c: '#777a78' }, { line: loopRoad, w: 6, c: '#777a78' });
+    const mountainPoly = [];
+    for (let k = 0; k < 48; k++) { const a = k / 48 * TAU; mountainPoly.push([-665 + Math.cos(a) * 320, -625 + Math.sin(a) * 345]); }
+    mapShapes.push({ poly: mountainPoly, c: '#657b68' });
+
+    const trunkMat = new THREE.MeshStandardMaterial({ color: lin(0x5a402a), roughness: 1 });
+    const pineMats = [0x294a32, 0x315b38, 0x3c6740].map(c => new THREE.MeshStandardMaterial({ color: lin(c), roughness: 1 }));
+    const trunkGeo = new THREE.CylinderGeometry(0.14, 0.22, 2.0, 7);
+    const pineGeo = [new THREE.ConeGeometry(1.45, 3.1, 8), new THREE.ConeGeometry(1.12, 2.7, 8), new THREE.ConeGeometry(0.78, 2.2, 8)];
+    const pineGroup = new THREE.Group(); scene.add(pineGroup);
+    for (let k = 0; k < 82; k++) {
+      const a = wr() * TAU, rr = 165 + wr() * 150, x = -665 + Math.cos(a) * rr, z = -625 + Math.sin(a) * rr * 1.05;
+      if (mountainHeight(x, z) < 8) continue;
+      const sc = 0.72 + wr() * 0.65, y = mountainHeight(x, z);
+      const tree = new THREE.Group(); tree.position.set(x, y, z); tree.scale.setScalar(sc); tree.rotation.y = wr() * TAU;
+      const trunk = new THREE.Mesh(trunkGeo, trunkMat); trunk.position.y = 1.0; trunk.castShadow = !!useRealShadows; tree.add(trunk);
+      for (let j = 0; j < 3; j++) { const crown = new THREE.Mesh(pineGeo[j], pineMats[(k + j) % pineMats.length]); crown.position.y = 1.55 + j * 1.1; crown.castShadow = !!useRealShadows; crown.receiveShadow = !!useRealShadows; tree.add(crown); }
+      pineGroup.add(tree);
+      addRect(x - 0.42 * sc, x + 0.42 * sc, z - 0.42 * sc, z + 0.42 * sc, y + 7.0 * sc);
+    }
+    const rockMat = new THREE.MeshStandardMaterial({ color: lin(0x777a76), roughness: 1 });
+    const rockGeo = new THREE.DodecahedronGeometry(1, 1);
+    for (let k = 0; k < 42; k++) {
+      const a = wr() * TAU, rr = 90 + wr() * 235, x = -665 + Math.cos(a) * rr, z = -625 + Math.sin(a) * rr;
+      const y = mountainHeight(x, z); if (y < 12) continue;
+      const rock = new THREE.Mesh(rockGeo, rockMat); rock.position.set(x, y + 0.7, z); rock.scale.set(1.2 + wr() * 2.8, 0.8 + wr() * 2.2, 1.1 + wr() * 2.4); rock.rotation.set(wr(), wr() * TAU, wr());
+      rock.castShadow = !!useRealShadows; rock.receiveShadow = !!useRealShadows; scene.add(rock);
+      addRect(x - 1.4, x + 1.4, z - 1.4, z + 1.4, y + 3.5);
+    }
+    // Belvédère accessible au sommet, avec plateforme, garde-corps et bancs.
+    const lx = -665, lz = -625, ly = mountainHeight(lx, lz) + 2.2;
+    const deckMat = new THREE.MeshStandardMaterial({ color: lin(0x80664c), roughness: 0.86 });
+    const railMat = new THREE.MeshStandardMaterial({ color: lin(0x50565a), metalness: 0.55, roughness: 0.4 });
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(15, 0.45, 12), deckMat); deck.position.set(lx, ly, lz); deck.castShadow = !!useRealShadows; deck.receiveShadow = !!useRealShadows; scene.add(deck);
+    addRect(lx - 7.5, lx + 7.5, lz - 6, lz + 6, ly + 1.35);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) { const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.35, 0.16), railMat); post.position.set(lx + sx * 7.1, ly + 0.8, lz + sz * 5.6); scene.add(post); }
+    for (const sz of [-1, 1]) { const rail = new THREE.Mesh(new THREE.BoxGeometry(14.2, 0.12, 0.12), railMat); rail.position.set(lx, ly + 1.35, lz + sz * 5.6); scene.add(rail); }
+    for (const sx of [-1, 1]) { const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 11.2), railMat); rail.position.set(lx + sx * 7.1, ly + 1.35, lz); scene.add(rail); }
+    disposables.push(trunkMat, ...pineMats, trunkGeo, ...pineGeo, rockMat, rockGeo, deckMat, railMat);
+  }
+
   for (const k in facade) scene.add(facade[k].b.mesh(facade[k].mat, true, true));
   scene.add(shopB.mesh(shopMat, true, true)); scene.add(plainB.mesh(plainMat, true, true));
   scene.add(walkB.mesh(walkMat, false, true)); scene.add(roadB.mesh(roadMat, false, true));
   scene.add(markB.mesh(markMat, false, true)); scene.add(grassB.mesh(grassMat, false, true));
   scene.add(lampB.mesh(lampMat, false, false)); scene.add(leafB.mesh(leafMat, true, false));
+  scene.add(canopyB.mesh(canopyMat, true, true));
   const glowArr = []; for (const p of glowPts) glowArr.push(p[0], p[1], p[2]);
   const glowGeo = new THREE.BufferGeometry();
   glowGeo.setAttribute('position', new THREE.Float32BufferAttribute(glowArr, 3));
@@ -1497,7 +1802,7 @@ function startGTAGame() {
     }
     return hit ? [ox, oz] : null;
   }
-  function groundY(x, z) { return blockAt(x, z) ? 0.18 : 0; }
+  function groundY(x, z) { const b = blockAt(x, z); return b ? 0.18 : mountainHeight(x, z); }
   function camBlocked(x, y, z) {
     for (const q of rectsAt(x, z)) if (q.h > 3.5 && y < q.h + 0.3 && x > q.x0 - 0.5 && x < q.x1 + 0.5 && z > q.z0 - 0.5 && z < q.z1 + 0.5) return true;
     return false;
@@ -1642,6 +1947,25 @@ function startGTAGame() {
           Qd(Fb, P(u0, vt - fw, -0.12), P(u1, vt - fw, -0.12), P(u1, vt, -0.12), P(u0, vt, -0.12), nrm, frameC);
           Qd(Fb, P(u - 0.03, vs, -0.12), P(u + 0.03, vs, -0.12), P(u + 0.03, vt, -0.12), P(u - 0.03, vt, -0.12), nrm, frameC);
           wbox(Fb, u0 - 0.1, u1 + 0.1, vs - 0.07, vs + 0.03, -0.1, 0.14, stone);
+
+          // Balcons en saillie : présents sur certaines façades résidentielles
+          // pour casser l'aspect répétitif des fenêtres plates.
+          if (b.style !== 'glass' && b.h > 15 && ((b.seed + f * 7 + k * 11) % 9 === 0)) {
+            const bu0 = u0 - 0.20, bu1 = u1 + 0.20, out = 0.88;
+            const floorY = vs - 0.13, railTop = vs + 0.88;
+            // Dalle, nez de dalle et deux consoles porteuses.
+            wbox(Fb, bu0, bu1, floorY, floorY + 0.12, 0.04, out, stone);
+            wbox(Fb, bu0 + 0.12, bu0 + 0.22, floorY - 0.12, floorY, 0.10, 0.62, frameC);
+            wbox(Fb, bu1 - 0.22, bu1 - 0.12, floorY - 0.12, floorY, 0.10, 0.62, frameC);
+            // Garde-corps avec panneau vitré et montants métalliques.
+            Qd(Gb, P(bu0 + 0.08, floorY + 0.12, out - 0.035), P(bu1 - 0.08, floorY + 0.12, out - 0.035),
+              P(bu1 - 0.08, railTop - 0.10, out - 0.035), P(bu0 + 0.08, railTop - 0.10, out - 0.035), nrm, hex2rgb(0x9cb8c5));
+            wbox(Fb, bu0, bu0 + 0.075, floorY + 0.08, railTop, out - 0.07, out, frameC);
+            wbox(Fb, bu1 - 0.075, bu1, floorY + 0.08, railTop, out - 0.07, out, frameC);
+            wbox(Fb, bu0, bu1, railTop - 0.08, railTop, out - 0.09, out + 0.025, frameC);
+            wbox(Fb, (bu0 + bu1) * 0.5 - 0.035, (bu0 + bu1) * 0.5 + 0.035,
+              floorY + 0.08, railTop, out - 0.07, out, frameC);
+          }
         }
       }
       const rem = top - (b.y0 + 4 * nf);
@@ -1653,7 +1977,7 @@ function startGTAGame() {
     return out;
   }
   let detailCount = 0;
-  const DR_BUILD = useRealShadows ? 112 : 48, DR_DROP = useRealShadows ? 154 : 72, DMAX = useRealShadows ? 56 : 18;
+  const DR_BUILD = useRealShadows ? 148 : 58, DR_DROP = useRealShadows ? 190 : 82, DMAX = useRealShadows ? 64 : 22;
   const rectDist = (b, x, z) => Math.hypot(Math.max(b.x0 - x, 0, x - b.x1), Math.max(b.z0 - z, 0, z - b.z1));
   function dropDetail(b) {
     if (!b.det) return;
@@ -1673,6 +1997,11 @@ function startGTAGame() {
     }
   }
   function disposeDetail() { for (const b of BLD) dropDetail(b); }
+  function prebuildSpawnFacades() {
+    const candidates = BLD.map(b => ({ b, d: rectDist(b, STARTER.x, STARTER.z) }))
+      .filter(q => q.d < 205).sort((a, b) => a.d - b.d).slice(0, useRealShadows ? 24 : 10);
+    for (const q of candidates) { if (detailCount >= DMAX) break; if (!q.b.det) { q.b.det = buildDetail(q.b); detailCount++; } }
+  }
 
   // ---------- Matériaux / géométries partagés ----------
   const matCache = {}, bmatCache = {};
@@ -1949,6 +2278,177 @@ function startGTAGame() {
 
   const cars = [];
   let carId = 0;
+
+  // Bibliothèque de modèles 3D réels (GLB). Les fichiers sont chargés à la demande
+  // depuis leurs auteurs ; un fallback procédural est conservé dans chaque cas.
+  const GTA_MODEL_URLS = {
+    // Kenney CC0 1.0 – fichiers GLB auto-contenus publiés par le catalogue TGE.
+    familyHouse: 'https://hidencod.github.io/tge-assets/packs/city-kit-suburban/building-type-e.glb',
+    modernHouse: 'https://hidencod.github.io/tge-assets/packs/city-kit-suburban/building-type-o.glb',
+    beachHouse: 'https://hidencod.github.io/tge-assets/packs/city-kit-suburban/building-type-u.glb',
+    sedan: 'https://hidencod.github.io/tge-assets/packs/car-kit/sedan-sports.glb',
+    suv: 'https://hidencod.github.io/tge-assets/packs/car-kit/suv-luxury.glb',
+    treeOak: 'https://hidencod.github.io/tge-assets/packs/nature-kit/tree-oak.glb',
+    treePalm: 'https://hidencod.github.io/tge-assets/packs/nature-kit/tree-palmdetailedtall.glb',
+    cityA: 'https://hidencod.github.io/tge-assets/packs/city-kit-commercial/building-skyscraper-a.glb',
+    cityB: 'https://hidencod.github.io/tge-assets/packs/city-kit-commercial/building-skyscraper-c.glb',
+    cityC: 'https://hidencod.github.io/tge-assets/packs/city-kit-commercial/building-skyscraper-e.glb',
+    shopA: 'https://hidencod.github.io/tge-assets/packs/city-kit-commercial/building-a.glb',
+    shopB: 'https://hidencod.github.io/tge-assets/packs/city-kit-commercial/building-f.glb',
+    // Spectral GT RS, modèle détaillé CC0 avec cockpit et animations de portes/capot/volant.
+    sport: 'https://jaronkbragg7337.github.io/spectral-gt-rs/spectral_gt_rs_game_ready.glb'
+  };
+  let gltfLoader = null, gltfLoaderPromise = null;
+  const gltfCache = Object.create(null);
+  function ensureGltfLoader() {
+    if (THREE.GLTFLoader) { gltfLoader = gltfLoader || new THREE.GLTFLoader(); return Promise.resolve(gltfLoader); }
+    if (gltfLoaderPromise) return gltfLoaderPromise;
+    gltfLoaderPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js';
+      script.async = true;
+      script.onload = () => {
+        if (!THREE.GLTFLoader) { reject(new Error('GLTFLoader non disponible')); return; }
+        gltfLoader = new THREE.GLTFLoader();
+        try { gltfLoader.setCrossOrigin('anonymous'); } catch (e) {}
+        resolve(gltfLoader);
+      };
+      script.onerror = () => reject(new Error('Impossible de charger GLTFLoader'));
+      document.head.appendChild(script);
+    });
+    return gltfLoaderPromise;
+  }
+  function loadGltfAsset(key) {
+    if (gltfCache[key]) return gltfCache[key];
+    gltfCache[key] = ensureGltfLoader().then(loader => new Promise((resolve, reject) => {
+      loader.load(GTA_MODEL_URLS[key], gltf => {
+        const model = gltf.scene;
+        model.userData = model.userData || {};
+        model.userData.gtaAnimations = Array.isArray(gltf.animations) ? gltf.animations : [];
+        if (!running) { resolve(null); return; }
+        model.traverse(o => {
+          if (!o.isMesh) return;
+          o.castShadow = !!useRealShadows; o.receiveShadow = !!useRealShadows;
+          if (o.geometry && !disposables.includes(o.geometry)) disposables.push(o.geometry);
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (const m of mats) if (m && !disposables.includes(m)) disposables.push(m);
+        });
+        resolve(model);
+      }, undefined, reject);
+    })).catch(err => { delete gltfCache[key]; console.warn('[GTA] modèle distant non chargé :', key, err); return null; });
+    return gltfCache[key];
+  }
+  function fitImportedModel(source, width, depth, targetY, targetHeight, yaw) {
+    const model = source.clone(true); if (yaw) model.rotation.y = yaw; model.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(model), size = new THREE.Vector3(), center = new THREE.Vector3();
+    box.getSize(size); box.getCenter(center);
+    const factors = [width / Math.max(size.x, 0.001), depth / Math.max(size.z, 0.001)];
+    if (targetHeight > 0) factors.push(targetHeight / Math.max(size.y, 0.001));
+    // Le plafond à 1.0 empêchait les petits GLB Kenney de prendre la taille de la rue.
+    const fit = Math.min(...factors);
+    model.scale.setScalar(fit); model.updateMatrixWorld(true);
+    const scaledBox = new THREE.Box3().setFromObject(model), scaledCenter = new THREE.Vector3(); scaledBox.getCenter(scaledCenter);
+    model.position.set(-scaledCenter.x, targetY - scaledBox.min.y, -scaledCenter.z);
+    model.traverse(o => { if (o.isMesh) { o.castShadow = !!useRealShadows; o.receiveShadow = !!useRealShadows; } });
+    return model;
+  }
+  function fitImportedBuilding(source, width, depth, height) {
+    const model = source.clone(true); model.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(model), size = new THREE.Vector3(); box.getSize(size);
+    // Mise à l'échelle uniforme : conserver les proportions architecturales du modèle.
+    const fit = Math.min(width / Math.max(size.x, 0.001), height / Math.max(size.y, 0.001), depth / Math.max(size.z, 0.001));
+    model.scale.setScalar(fit);
+    model.updateMatrixWorld(true);
+    const fitted = new THREE.Box3().setFromObject(model), center = new THREE.Vector3(); fitted.getCenter(center);
+    model.position.set(-center.x, -fitted.min.y, -center.z);
+    model.traverse(o => { if (o.isMesh) { o.castShadow = !!useRealShadows; o.receiveShadow = !!useRealShadows; } });
+    return model;
+  }
+  // Les GLB de véhicules sont détaillés : on limite le nombre d'instances
+  // simultanées et on choisit d'abord celles qui sont près du joueur.
+  const MAX_IMPORTED_CARS = 8;
+  let importedCarCount = 0;
+  function attachImportedCar(c, source) {
+    if (!source || !c || c.importedModel || !c.g || !c.mesh || c.kind === 'cop' || importedCarCount >= MAX_IMPORTED_CARS) return false;
+    const isDetailedSport = c.sk === 'sport';
+    const model = fitImportedModel(source, isDetailedSport ? c.st.W * 1.08 : c.st.W * 1.06,
+      isDetailedSport ? c.st.L * 1.08 : c.st.L * 1.04, c.st.y0, isDetailedSport ? c.st.roof + 0.15 : c.st.roof, isDetailedSport ? -Math.PI / 2 : 0);
+    c.g.add(model); c.mesh.visible = false; c.importedModel = model;
+    if (isDetailedSport && source.userData && source.userData.gtaAnimations && source.userData.gtaAnimations.length) {
+      c.importedMixer = new THREE.AnimationMixer(model);
+      const clips = source.userData.gtaAnimations;
+      const doorClip = clips.find(clip => /Doors_PingPong/i.test(clip.name));
+      const steeringClip = clips.find(clip => /Steering_Input_PingPong/i.test(clip.name));
+      if (doorClip) c.importedDoorAction = c.importedMixer.clipAction(doorClip);
+      if (steeringClip) c.importedSteeringAction = c.importedMixer.clipAction(steeringClip);
+      c.importedMixerActions = [];
+    }
+    c.importedWheels = [];
+    const wheelNames = [
+      { name: 'Wheel_FL', right: false, front: true },
+      { name: 'Wheel_FR', right: true, front: true },
+      { name: 'Wheel_RL', right: false, front: false },
+      { name: 'Wheel_RR', right: true, front: false }
+    ];
+    for (const def of wheelNames) {
+      const node = model.getObjectByName(def.name);
+      if (!node) continue;
+      node.rotation.order = 'YXZ';
+      c.importedWheels.push({ node, right: def.right, front: def.front, base: node.rotation.clone() });
+    }
+    importedCarCount++;
+    return true;
+  }
+  async function loadExternalWorldModels() {
+    const loadMany = keys => Promise.all(keys.map(loadGltfAsset));
+    try {
+      const keys = ['familyHouse','modernHouse','beachHouse','treeOak','treePalm','cityA','cityB','cityC','shopA','shopB'];
+      const [family, modern, beach, oak, palm, cityA, cityB, cityC, shopA, shopB] = await loadMany(keys);
+      if (!running) return;
+      const houseModels = [family, modern, beach].filter(Boolean);
+      if (houseModels.length) {
+        for (let i = 0; i < importedHouseSlots.length; i++) {
+          const slot = importedHouseSlots[i], nearCoast = slot.z > 580;
+          const source = nearCoast && beach ? beach : houseModels[i % houseModels.length];
+          if (!source || !slot.root || !slot.root.parent) continue;
+          const model = fitImportedModel(source, slot.w, slot.d, 0, 7.5);
+          slot.root.add(model); slot.fallback.visible = false; slot.root.userData.externalModel = model;
+        }
+      }
+      const trees = importedTreeSlots;
+      for (let i = 0; i < trees.length; i++) {
+        const slot = trees[i], source = slot.type === 'palm' && palm ? palm : (oak || palm);
+        if (!source || !slot.root || !slot.root.parent) continue;
+        const model = fitImportedModel(source, 7.5 * slot.sc, 7.5 * slot.sc, 0, 8.4 * slot.sc);
+        slot.root.add(model);
+        // Le groupe de secours est masqué sans toucher aux collisions au sol.
+        for (let k = 0; k < slot.root.children.length - 1; k++) slot.root.children[k].visible = false;
+        slot.root.userData.externalModel = model;
+      }
+      const cityModels = [cityA, cityB, cityC, shopA, shopB].filter(Boolean);
+      for (let i = 0; i < importedCitySlots.length; i++) {
+        const slot = importedCitySlots[i];
+        if (!cityModels.length || !slot.root || !slot.root.parent) continue;
+        let source;
+        if (slot.h > 30) source = [cityA, cityB, cityC].filter(Boolean)[i % Math.max(1,[cityA,cityB,cityC].filter(Boolean).length)];
+        else source = [shopA, shopB, cityA, cityB].filter(Boolean)[i % Math.max(1,[shopA,shopB,cityA,cityB].filter(Boolean).length)];
+        source = source || cityModels[i % cityModels.length];
+        const model = fitImportedBuilding(source, slot.w, slot.d, slot.h);
+        slot.root.add(model); slot.fallback.visible = false; slot.root.userData.externalModel = model;
+      }
+      console.info('[GTA V20] GLB environnement chargés:', { maisons: importedHouseSlots.length, arbres: trees.length, façades: importedCitySlots.length, succès: cityModels.length });
+    } catch (e) { console.warn('[GTA V20] Certains modèles environnementaux ne sont pas disponibles ; fallbacks conservés.', e); }
+
+    // Véhicules : le modèle sportif détaillé conserve ses clips glTF pour portes et volant.
+    const [sedan, sport, suv] = await loadMany(['sedan','sport','suv']);
+    if (!running) return;
+    const nearbyCars = cars.filter(c => c.kind !== 'cop' && ['sport','suv','sedan'].includes(c.sk))
+      .sort((a, b) => ((a.x - P.x) ** 2 + (a.z - P.z) ** 2) - ((b.x - P.x) ** 2 + (b.z - P.z) ** 2));
+    for (const c of nearbyCars.slice(0, MAX_IMPORTED_CARS)) {
+      const source = c.sk === 'sport' ? sport : c.sk === 'suv' ? suv : sedan;
+      attachImportedCar(c, source);
+    }
+  }
   function makeCar(styleKey, x, z, ang, kind) {
     const st = STYLES[styleKey];
     const b = buildCar(st, pick(st.cols), styleKey);
@@ -1957,6 +2457,8 @@ function startGTAGame() {
     const c = { paint: b.paint, driver: null, door: null, steerVis: 0, id: ++carId, sk: styleKey, st, g: b.g, mesh: b.m, bars: b.bars, x, z, ang, speed: 0, hp: styleKey === 'van' ? 130 : 100, kind, ai: null, stuck: 0, cruise: R(9, 14), copSpeed: 26, direct: false, noDirect: 0, revT: 0, wreckT: 0, hitCd: 0, lastBlink: 0, deploy: 0, smokeT: 0, pitch: 0, roll: 0, lastSpeed: 0, lastAng: ang };
     cars.push(c);
     if (kind === 'traffic' || kind === 'cop') attachDriver(c);
+    const cachedCar = gltfCache[c.sk];
+    if (cachedCar && cachedCar.then && kind !== 'cop') cachedCar.then(source => attachImportedCar(c, source));
     return c;
   }
   const seatOf = c => ({ x: c.st.W * 0.21, z: c.st.cabF - 0.95, y: Math.max(c.st.y0 + 0.12, c.st.roof - 0.9) });
@@ -1978,13 +2480,23 @@ function startGTAGame() {
     g.visible = false; c.g.add(g); c.door = { g, open: 0 };
     return c.door;
   }
-  function setDoor(c, open) { if (!c.door) return; c.door.open = open; c.door.g.rotation.y = -open * 1.15; c.door.g.visible = open > 0.001; }
+  function setDoor(c, open) {
+    if (!c.door) return;
+    const previous = c.door.open || 0; c.door.open = open;
+    c.door.g.rotation.y = -open * 1.15; c.door.g.visible = open > 0.001;
+    if (c.importedDoorAction && ((previous < 0.55 && open >= 0.55) || (previous >= 0.55 && open < 0.55))) {
+      const action = c.importedDoorAction, opening = open >= 0.55, clip = action.getClip();
+      action.reset(); action.setLoop(THREE.LoopOnce, 1); action.clampWhenFinished = true;
+      action.timeScale = opening ? 1 : -1; action.time = opening ? 0 : clip.duration; action.play();
+    }
+  }
   function carCircles(c) {
     const off = c.st.L / 2 - c.st.W / 2 - 0.1, s = Math.sin(c.ang), co = Math.cos(c.ang), r = c.st.W / 2 + 0.12;
     return [{ x: c.x + s * off, z: c.z + co * off, r }, { x: c.x - s * off, z: c.z - co * off, r }];
   }
   function removeCar(c) {
     scene.remove(c.g);
+    if (c.importedModel) importedCarCount = Math.max(0, importedCarCount - 1);
     const i = cars.indexOf(c); if (i >= 0) cars.splice(i, 1);
   }
 
@@ -3092,6 +3604,457 @@ function startGTAGame() {
     }
     if (q.time > 0.88 || k < 0.012) h.hitOverlay = null;
   }
+  // ---------- PNJ civils photoréalistes (Ara 3D Gen / MakeHuman CC0) ----------
+  // Les modèles sont générés en GLB à la première partie puis clonés avec un squelette indépendant.
+  // Seuls les civils proches sont remplacés : le joueur, les policiers et leurs accessoires de jeu
+  // conservent leur rig actuel afin de ne pas casser les contrôles ni les interactions.
+  const PHOTO_HUMAN_LIMIT = isTouch ? 4 : 8;
+  const PHOTO_HUMAN_HEIGHT = 1.72;
+  let photoHumanTemplates = [];
+  let photoHumanLoadPromise = null;
+  let photoHumanRefresh = 0;
+  let photoHumanStatus = null;
+  let photoHumanStatusTimer = 0;
+  function setPhotoHumanStatus(message, failed, persistent) {
+    try {
+      if (!photoHumanStatus) {
+        photoHumanStatus = document.createElement('div');
+        photoHumanStatus.id = 'gta-human-model-status';
+        photoHumanStatus.setAttribute('role', 'status');
+        photoHumanStatus.setAttribute('aria-live', 'polite');
+        Object.assign(photoHumanStatus.style, {
+          position: 'absolute', top: '12px', left: '50%', transform: 'translateX(-50%)',
+          zIndex: '45', padding: '8px 13px', borderRadius: '9px', maxWidth: 'min(88%, 680px)',
+          whiteSpace: 'normal', textAlign: 'center', overflowWrap: 'anywhere',
+          background: 'rgba(10,16,24,.82)', color: '#eaf5ff',
+          border: '1px solid rgba(160,205,235,.35)', font: '600 12px/1.3 system-ui,sans-serif',
+          letterSpacing: '.02em', pointerEvents: 'none', whiteSpace: 'normal', wordBreak: 'break-word',
+          boxShadow: '0 4px 18px rgba(0,0,0,.24)'
+        });
+        container.appendChild(photoHumanStatus);
+      }
+      photoHumanStatus.textContent = message;
+      photoHumanStatus.style.borderColor = failed ? 'rgba(255,180,120,.65)' : 'rgba(160,205,235,.35)';
+      photoHumanStatus.style.display = 'block';
+      if (photoHumanStatusTimer) clearTimeout(photoHumanStatusTimer);
+      if (!persistent) photoHumanStatusTimer = setTimeout(() => { if (photoHumanStatus) photoHumanStatus.style.display = 'none'; }, failed ? 12000 : 4500);
+    } catch (e) {}
+  }
+  function cloneSkinnedModel(source) {
+    const clone = source.clone(true), sourceBones = [], cloneBones = [], sourceSkins = [], cloneSkins = [];
+    source.traverse(o => { if (o.isBone) sourceBones.push(o); if (o.isSkinnedMesh) sourceSkins.push(o); });
+    clone.traverse(o => { if (o.isBone) cloneBones.push(o); if (o.isSkinnedMesh) cloneSkins.push(o); });
+    const boneIndex = new Map();
+    for (let i = 0; i < Math.min(sourceBones.length, cloneBones.length); i++) boneIndex.set(sourceBones[i], cloneBones[i]);
+    for (let i = 0; i < Math.min(sourceSkins.length, cloneSkins.length); i++) {
+      const src = sourceSkins[i], dst = cloneSkins[i];
+      const bones = src.skeleton.bones.map(b => boneIndex.get(b)).filter(Boolean);
+      if (bones.length !== src.skeleton.bones.length) continue;
+      const skeleton = new THREE.Skeleton(bones, src.skeleton.boneInverses.map(m => m.clone()));
+      dst.bind(skeleton, dst.bindMatrix.clone());
+      dst.bindMode = src.bindMode;
+    }
+    clone.updateMatrixWorld(true);
+    return clone;
+  }
+  function makePhotoRig(model, animations) {
+    const bones = [];
+    model.traverse(o => { if (o.isBone) bones.push(o); });
+    const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/^mixamorig/, '');
+    const find = suffix => {
+      const wanted = norm(suffix);
+      return bones.find(b => norm(b.name).endsWith(wanted)) || null;
+    };
+    const map = {
+      hips: find('Hips'), spine: find('Spine'), spine1: find('Spine1'), spine2: find('Spine2'),
+      neck: find('Neck'), head: find('Head'),
+      leftUpLeg: find('LeftUpLeg'), leftLeg: find('LeftLeg'), leftFoot: find('LeftFoot'),
+      rightUpLeg: find('RightUpLeg'), rightLeg: find('RightLeg'), rightFoot: find('RightFoot'),
+      leftArm: find('LeftArm'), leftForeArm: find('LeftForeArm'), leftHand: find('LeftHand'),
+      rightArm: find('RightArm'), rightForeArm: find('RightForeArm'), rightHand: find('RightHand')
+    };
+
+    // Ara exports the same named clips it previews. Use their baked mocap tracks
+    // instead of approximating a walk by rotating a few bones (which caused the
+    // previous A-pose and stiff, disconnected arm motion).
+    const clips = Array.isArray(animations) ? animations : [];
+    const byName = name => {
+      const key = norm(name);
+      return clips.find(clip => norm(clip.name) === key) ||
+        clips.find(clip => norm(clip.name).includes(key)) || null;
+    };
+    const selected = {
+      idle: byName('idle'),
+      walk: byName('walk'),
+      run: byName('run'),
+      jump: byName('jump'),
+      sit: byName('sitidle') || byName('sit')
+    };
+    const mixer = new THREE.AnimationMixer(model);
+    const actions = {};
+    for (const key of Object.keys(selected)) {
+      const clip = selected[key];
+      if (!clip) continue;
+      const action = mixer.clipAction(clip);
+      if (key === 'jump') {
+        action.setLoop(THREE.LoopOnce, 1);
+        action.clampWhenFinished = true;
+      } else {
+        action.setLoop(THREE.LoopRepeat, Infinity);
+        action.clampWhenFinished = false;
+      }
+      action.enabled = true;
+      action.setEffectiveWeight(0);
+      actions[key] = action;
+    }
+    const initial = actions.idle || actions.walk || actions.run || Object.values(actions)[0] || null;
+    if (initial) {
+      initial.reset();
+      initial.setEffectiveWeight(1);
+      initial.play();
+    }
+    return {
+      bones: map,
+      mixer,
+      actions,
+      currentAction: initial,
+      phase: Math.random() * Math.PI * 2,
+      time: 0,
+      clipNames: clips.map(clip => clip.name)
+    };
+  }
+  function animatePhotoHuman(h, a, dt) {
+    const rig = h && h.photoRig;
+    if (!rig || !rig.mixer) return;
+    const mode = a.mode || 'idle';
+    let desired = 'idle';
+    if (mode === 'walk') desired = 'walk';
+    else if (mode === 'run' || mode === 'scared' || mode === 'flee') desired = 'run';
+    else if (mode === 'jump') desired = 'jump';
+    else if (mode === 'drive') desired = 'sit';
+    const next = rig.actions[desired] || rig.actions.idle || rig.actions.walk || rig.actions.run || rig.currentAction;
+    if (next && next !== rig.currentAction) {
+      const previous = rig.currentAction;
+      next.reset();
+      next.enabled = true;
+      next.setEffectiveWeight(1);
+      next.play();
+      if (previous) previous.crossFadeTo(next, 0.24, false);
+      rig.currentAction = next;
+    }
+    if (next) {
+      const speed = Math.max(0, Number(a.speed) || 0);
+      const rate = mode === 'walk' ? clamp(speed / 2.1, 0.82, 1.24)
+        : (mode === 'run' || mode === 'scared' || mode === 'flee') ? clamp(speed / 4.8, 0.84, 1.22) : 1;
+      next.setEffectiveTimeScale(rate);
+    }
+    // The game controller owns world translation. Ara clips are exported in-place
+    // (rootMotion:false), so this mixer only animates the body and cannot double-move it.
+    rig.mixer.update(Math.min(Math.max(dt, 0), 0.05));
+  }
+  // L'avatar détaillé est placé sous un pivot au niveau du bassin.
+  // En état normal, model.position compense exactement le pivot : aucun saut visuel.
+  function makePhotorealRoot(parent, model, name) {
+    const pivot = new THREE.Group();
+    pivot.name = name || 'PhotorealHipPivot';
+    const hipHeight = PHOTO_HUMAN_HEIGHT * 0.51;
+    parent.add(pivot);
+    pivot.position.set(0, hipHeight, 0);
+    pivot.add(model);
+    model.position.y -= hipHeight;
+    pivot.updateMatrixWorld(true);
+    return pivot;
+  }
+  function capturePhotoRestPose(rig) {
+    rig.rest = new Map();
+    for (const [key, bone] of Object.entries(rig.bones || {})) {
+      if (bone) rig.rest.set(key, { x: bone.rotation.x, y: bone.rotation.y, z: bone.rotation.z, order: bone.rotation.order });
+    }
+  }
+  function startPhotoHumanDeath(p, impact) {
+    const h = p && p.h, rig = h && h.photoRig, root = h && h.photoRoot;
+    if (!rig || !root) return false;
+    if (rig.mixer) rig.mixer.stopAllAction();
+    rig.currentAction = null;
+    // Revenir à la pose de repos avant de lancer la chute, afin de ne pas figer
+    // un pied levé ou un bras au milieu d'un cycle de marche.
+    if (rig.rest) for (const [key, base] of rig.rest) {
+      const bone = rig.bones[key];
+      if (bone) bone.rotation.set(base.x, base.y, base.z, base.order);
+    }
+    const side = impact && impact.side ? Math.sign(impact.side) : (p.sprawl >= 0 ? 1 : -1);
+    h.photoDeath = {
+      time: 0,
+      startY: root.position.y,
+      targetY: 0.22,
+      pitch: 1.40,
+      roll: side * 0.16,
+      side
+    };
+    root.rotation.set(0, 0, 0);
+    root.visible = true;
+    h.photoModel.visible = true;
+    h.mesh.visible = false;
+    return true;
+  }
+  function updatePhotoHumanDeath(p, dt) {
+    const h = p && p.h, rig = h && h.photoRig, root = h && h.photoRoot, death = h && h.photoDeath;
+    if (!rig || !root || !death) return false;
+    death.time += Math.max(0, Math.min(dt || 0, 0.05));
+    const t = clamp(death.time / 0.62, 0, 1);
+    const ease = 1 - Math.pow(1 - t, 3);
+    root.position.y = death.startY + (death.targetY - death.startY) * ease;
+    root.rotation.x = death.pitch * ease;
+    root.rotation.z = death.roll * ease;
+
+    const set = (key, x, y, z) => {
+      const bone = rig.bones[key], base = rig.rest && rig.rest.get(key);
+      if (!bone || !base) return;
+      bone.rotation.set(base.x + x * ease, base.y + y * ease, base.z + z * ease, base.order);
+    };
+    // Pose d'affaissement non violente : genoux et coudes se relâchent, le
+    // buste accompagne la bascule. Le modèle détaillé reste visible au sol.
+    set('hips', 0.24, 0, -death.side * 0.08);
+    set('spine', 0.16, 0, death.side * 0.035);
+    set('spine1', 0.12, 0, 0);
+    set('spine2', 0.06, 0, 0);
+    set('neck', -0.10, 0, 0);
+    set('head', -0.12, 0, 0);
+    set('leftUpLeg', -0.32, 0, 0.09);
+    set('rightUpLeg', -0.28, 0, -0.09);
+    set('leftLeg', 0.72, 0, 0);
+    set('rightLeg', 0.64, 0, 0);
+    set('leftArm', -0.20, 0, 0.28);
+    set('rightArm', -0.18, 0, -0.28);
+    set('leftForeArm', -0.48, 0, 0.08);
+    set('rightForeArm', -0.42, 0, -0.08);
+    root.updateMatrixWorld(true);
+    return true;
+  }
+
+  function attachPhotorealPed(p, index) {
+    if (!p || p.kind !== 'ped' || p.dead || p.photoModelFailed || !photoHumanTemplates.length || p.h.photoModel) return false;
+    let model = null;
+    try {
+      const source = photoHumanTemplates[index % photoHumanTemplates.length];
+      if (!source || !source.scene) return false;
+      model = cloneSkinnedModel(source.scene);
+      model.name = 'PhotorealCivilian_' + (index % photoHumanTemplates.length);
+      model.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(model), size = new THREE.Vector3(), center = new THREE.Vector3();
+      bounds.getSize(size); bounds.getCenter(center);
+      if (!(size.y > 0.2)) throw new Error('Dimensions du modèle humain invalides');
+      const factor = PHOTO_HUMAN_HEIGHT / size.y;
+      model.scale.setScalar(factor);
+      model.position.set(-center.x * factor, -bounds.min.y * factor, -center.z * factor);
+      model.updateMatrixWorld(true);
+      model.traverse(o => {
+        if (o.isMesh) { o.castShadow = !!useRealShadows; o.receiveShadow = !!useRealShadows; }
+      });
+      const rig = makePhotoRig(model, source.animations);
+      if (!rig.bones.hips || !rig.bones.head) throw new Error('Squelette humanoïde incomplet');
+      capturePhotoRestPose(rig);
+      const photoRoot = makePhotorealRoot(p.g, model, 'PhotorealCivilianRoot');
+      p.h.photoModel = model;
+      p.h.photoRoot = photoRoot;
+      p.h.photoRig = rig;
+      p.h.photoDeath = null;
+      p.h.photoModel.visible = true;
+      p.h.mesh.visible = false;
+      if (p.h.shadow) p.h.shadow.visible = false;
+      return true;
+    } catch (error) {
+      if (model) { try { if (model.parent) model.parent.remove(model); } catch (e) {} }
+      p.photoModelFailed = true;
+      console.warn('[GTA V29] Avatar civil ignoré, modèle de secours conservé.', error);
+      return false;
+    }
+  }
+  function attachPhotorealPlayer(h) {
+    if (!h || !photoHumanTemplates.length || h.photoModel) return false;
+    let model = null;
+    try {
+      // Reuse the first generated profile for the player, with an independent cloned skeleton.
+      model = cloneSkinnedModel(photoHumanTemplates[0].scene);
+      model.name = 'PhototexturedPlayer';
+      model.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(model);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      bounds.getSize(size); bounds.getCenter(center);
+      if (!(size.y > 0.2)) throw new Error('Dimensions du modèle joueur invalides');
+      const factor = PHOTO_HUMAN_HEIGHT / size.y;
+      model.scale.setScalar(factor);
+      model.position.set(-center.x * factor, -bounds.min.y * factor, -center.z * factor);
+      model.updateMatrixWorld(true);
+      model.traverse(object => {
+        if (object.isMesh) {
+          object.castShadow = !!useRealShadows;
+          object.receiveShadow = !!useRealShadows;
+        }
+      });
+      const rig = makePhotoRig(model, photoHumanTemplates[0].animations);
+      if (!rig.bones.hips || !rig.bones.head || !rig.bones.rightHand) {
+        throw new Error('Squelette joueur incomplet (hips/head/rightHand)');
+      }
+
+      capturePhotoRestPose(rig);
+      const photoRoot = makePhotorealRoot(h.g, model, 'PhotorealPlayerRoot');
+      h.g.updateMatrixWorld(true);
+      rig.bones.rightHand.updateMatrixWorld(true);
+
+      // The old .attach() preserved the weapon's world position from the
+      // procedural rig; the new avatar has different proportions, leaving it
+      // visibly floating. Re-parent and set a hand-local grip transform instead.
+      if (h.gm) {
+        if (h.gm.parent) h.gm.parent.remove(h.gm);
+        rig.bones.rightHand.add(h.gm);
+        h.gm.position.set(0, -0.055, 0.035);
+        h.gm.rotation.set(Math.PI / 2, 0, 0);
+        h.gm.scale.set(1, 1, 1);
+        h.gm.visible = true;
+      }
+      if (h.ph) {
+        if (h.ph.parent) h.ph.parent.remove(h.ph);
+        rig.bones.rightHand.add(h.ph);
+        h.ph.position.set(0, -0.07, 0.025);
+        h.ph.rotation.set(-0.6, 0, 0);
+      }
+
+      h.photoModel = model;
+      h.photoRoot = photoRoot;
+      h.photoRig = rig;
+      h.mesh.visible = false;
+      if (h.shadow) h.shadow.visible = false;
+      console.info('[GTA V29] Modèle humain du joueur activé.');
+      return true;
+    } catch (error) {
+      if (model) { try { if (model.parent) model.parent.remove(model); } catch (_) {} }
+      console.warn('[GTA V29] Modèle du joueur non attaché ; modèle existant conservé.', error);
+      return false;
+    }
+  }
+
+  function detachPhotorealPed(p) {
+    if (!p || !p.h || !p.h.photoModel) return;
+    if (p.h.photoRoot && p.h.photoRoot.parent) p.h.photoRoot.parent.remove(p.h.photoRoot);
+    else if (p.h.photoModel.parent) p.h.photoModel.parent.remove(p.h.photoModel);
+    p.h.photoModel = null; p.h.photoRoot = null; p.h.photoRig = null; p.h.photoDeath = null;
+    p.h.mesh.visible = true;
+    if (p.h.shadow) p.h.shadow.visible = !useRealShadows && !p.h.photoModel;
+  }
+  function refreshPhotorealPeds() {
+    if (!photoHumanTemplates.length || !running) return;
+    const candidates = peds.filter(p => p.kind === 'ped' && !p.dead && !p.recycle)
+      .sort((a, b) => ((a.x - P.x) ** 2 + (a.z - P.z) ** 2) - ((b.x - P.x) ** 2 + (b.z - P.z) ** 2));
+    const wanted = new Set(candidates.slice(0, PHOTO_HUMAN_LIMIT));
+    for (const p of candidates) {
+      if (wanted.has(p)) {
+        if (!p.h.photoModel && !p.photoModelFailed) {
+          attachPhotorealPed(p, (p.photoLookIndex === undefined ? (p.photoLookIndex = rint(0, 5)) : p.photoLookIndex));
+        }
+        if (p.h.photoModel) {
+          p.h.photoModel.visible = true;
+          p.h.mesh.visible = false;
+          if (p.h.shadow) p.h.shadow.visible = false;
+        } else {
+          // Un modèle manquant ne doit jamais interrompre la mise à jour des autres PNJ.
+          p.h.mesh.visible = true;
+          if (p.h.shadow) p.h.shadow.visible = !useRealShadows;
+        }
+      } else if (p.h.photoModel) detachPhotorealPed(p);
+    }
+  }
+  async function loadPhotorealPedestrians() {
+    if (photoHumanLoadPromise) return photoHumanLoadPromise;
+    setPhotoHumanStatus('Chargement progressif des personnages et animations…', false, true);
+    photoHumanLoadPromise = import('./human-bridge.mjs?v=29')
+      .then(async module => {
+        const loader = await ensureGltfLoader();
+        let parseIndex = 0;
+        const buffers = await module.buildCivilianModels(
+          (done, total, stage) => {
+            if (running) setPhotoHumanStatus(
+              'Préparation des personnages ' + done + '/' + total + (stage && stage !== 'cache' && stage !== 'terminé' ? ' — ' + stage : ''),
+              false, true
+            );
+          },
+          async (buffer, index, total) => {
+            if (!running) return;
+            const parsed = await new Promise((resolve, reject) => {
+              const bytes = buffer instanceof ArrayBuffer ? buffer : buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+              loader.parse(bytes, '', gltf => resolve({ scene: gltf.scene, animations: gltf.animations || [] }), reject);
+            });
+            if (!parsed || !parsed.scene) throw new Error('Modèle ' + (index + 1) + ' : scène GLB absente');
+            photoHumanTemplates[index] = parsed;
+            parseIndex++;
+
+            const names = parsed.animations.map(clip => clip.name);
+            if (!names.some(name => /idle/i.test(name)) || !names.some(name => /walk/i.test(name))) {
+              throw new Error('Le modèle ' + (index + 1) + ' ne contient pas Idle et Walk. Clips trouvés : ' + (names.join(', ') || 'aucun'));
+            }
+
+            // Show the first character as soon as it is ready; build the remaining
+            // variants afterwards so the player is not waiting for the whole crowd.
+            if (index > 0) {
+              for (const p of peds) if (p.h && p.h.photoModel) detachPhotorealPed(p);
+            }
+            refreshPhotorealPeds();
+            if (index === 0) attachPhotorealPlayer(pm);
+            if (running) setPhotoHumanStatus(
+              'Personnages 3D prêts : ' + parseIndex + '/' + total + ' — animations incluses',
+              false, true
+            );
+          }
+        );
+        if (!running || !Array.isArray(buffers) || !buffers.length || !photoHumanTemplates.length) return;
+        const attachedPeds = peds.filter(p => p.kind === 'ped' && !p.dead && p.h && p.h.photoModel).length;
+        const clipNames = Array.from(new Set(photoHumanTemplates.flatMap(item => item ? item.animations.map(clip => clip.name) : [])));
+        const clipCount = photoHumanTemplates.reduce((sum, item) => sum + (item ? item.animations.length : 0), 0);
+        const playerPhotoAttached = !!pm.photoModel;
+        window.__GTA_HUMAN_DIAGNOSTIC__ = {
+          version: 29,
+          status: 'ready',
+          templates: photoHumanTemplates.filter(Boolean).length,
+          animationClips: clipCount,
+          clipNames,
+          civiliansAttached: attachedPeds,
+          playerAttached: playerPhotoAttached,
+          cache: 'IndexedDB v29',
+          time: new Date().toISOString()
+        };
+        setPhotoHumanStatus(
+          'Personnages actifs : joueur + ' + attachedPeds + ' civils — ' + clipCount + ' clips chargés',
+          false, false
+        );
+        console.info('[GTA V29] Avatars chargés progressivement :', photoHumanTemplates.filter(Boolean).length,
+          'clips :', clipNames, 'civils :', attachedPeds, 'joueur :', playerPhotoAttached);
+      })
+      .catch(error => {
+        const eventTarget = error && error.target;
+        const resource = eventTarget && (eventTarget.currentSrc || eventTarget.src || eventTarget.href);
+        const eventDetail = error && typeof error === 'object' && error.type
+          ? ('Événement ' + error.type + (resource ? ' sur ' + resource : ''))
+          : '';
+        const detail = String((error && error.message) || eventDetail || error || 'Erreur inconnue')
+          .replace(/\s+/g, ' ').slice(0, 360);
+        console.error('[GTA V29] Échec du chargement des avatars Ara 3D Gen :', error, {
+          resource: resource || (window.__GTA_HUMAN_LAST_RESOURCE_ERROR__ || null),
+          stage: error && error.stage
+        });
+        window.__GTA_HUMAN_DIAGNOSTIC__ = {
+          version: 29,
+          status: 'failed',
+          message: detail,
+          resource: resource || (window.__GTA_HUMAN_LAST_RESOURCE_ERROR__ || null),
+          stage: error && error.stage || null,
+          time: new Date().toISOString()
+        };
+        if (running) setPhotoHumanStatus('Personnages détaillés indisponibles — ' + detail, true, true);
+      });
+    return photoHumanLoadPromise;
+  }
+
   function animateHuman(h, a, dt) {
     const b = h.b, k = Math.min(1, dt * 14), mode = a.mode || 'idle', sp = a.speed || 0;
     h.t += dt;
@@ -3103,27 +4066,36 @@ function startGTAGame() {
     let hipY = a.hipY !== undefined ? a.hipY : 0.95, lean = 0;
     const wt = a.wtype || 'pistol', long = wt !== 'pistol', rec = a.recoil || 0, pit = a.pit || 0;
     if (mode === 'walk' || mode === 'run' || mode === 'scared') {
-      const s = Math.sin(ph), c = Math.cos(ph), run = mode === 'walk' ? 0 : 1;
-      const stW = clamp(Math.abs(side) * 1.5 - 0.3, 0, 1) * (1 - clamp(fwd, 0, 1) * 0.6);   // pas chassés
-      const A = (0.42 + 0.55 * amp) * (1 - 0.5 * stW) * (back < 0 ? 0.8 : 1), kb = (0.5 + 0.95 * amp) * (back < 0 ? 0.75 : 1);
-      // jambes : cuisse, genou (plie quand la jambe passe vers l'avant), pied (talon puis pointe)
-      S(b.tL, -s * A - run * 0.08 * amp, 0, 0.03 + side * 0.32 * stW * (0.55 + 0.45 * s));
-      S(b.tR, s * A - run * 0.08 * amp, 0, -0.03 + side * 0.32 * stW * (0.55 - 0.45 * s));
-      S(b.sL, Math.pow(Math.max(0, c), 1.2) * kb + 0.07 + Math.max(0, -s) * 0.14, 0, 0);
-      S(b.sR, Math.pow(Math.max(0, -c), 1.2) * kb + 0.07 + Math.max(0, s) * 0.14, 0, 0);
-      S(b.ftL, -Math.max(0, s) * 0.24 + Math.max(0, -s) * 0.42 * (0.5 + 0.5 * amp), 0, 0);
-      S(b.ftR, -Math.max(0, -s) * 0.24 + Math.max(0, s) * 0.42 * (0.5 + 0.5 * amp), 0, 0);
-      // bassin : plus bas quand les jambes sont écartées (marche), plus bas en appui (course)
-      hipY += run ? (0.02 - Math.abs(c) * 0.05 * (0.4 + amp)) : (-0.012 - Math.abs(s) * 0.032 * (0.4 + amp));
-      lean = 0.03 + 0.2 * amp * run;
-      S(b.spine, lean, s * 0.14 * amp, -side * 0.05 * stW); S(b.chest, 0.02, -s * 0.09 * amp, 0);
-      S(b.hips, 0, -s * 0.1 * amp, s * 0.045 * amp + side * 0.04 * stW); S(b.head, -lean * 1.1, s * 0.05, -s * 0.03 * amp);
+      const s = Math.sin(ph), c = Math.cos(ph), run = mode === 'run' ? 1 : 0;
+      const stW = clamp(Math.abs(side) * 1.35 - 0.22, 0, 1) * (1 - clamp(fwd, 0, 1) * 0.58);
+      const stride = (mode === 'walk' ? 0.42 : 0.66) * (0.78 + 0.32 * amp) * (1 - 0.38 * stW) * (back < 0 ? 0.78 : 1);
+      const knee = (mode === 'walk' ? 0.42 : 0.72) * (0.55 + 0.45 * amp);
+      const swingL = -s, swingR = s;
+      // Genoux plient pendant la phase de retour ; la cheville compense pour limiter le pied qui glisse.
+      const kneeL = Math.max(0, c) * knee + Math.max(0, s) * 0.08;
+      const kneeR = Math.max(0, -c) * knee + Math.max(0, -s) * 0.08;
+      const strideL = swingL * stride, strideR = swingR * stride;
+      S(b.tL, strideL - run * 0.045, 0, 0.035 + side * 0.22 * stW);
+      S(b.tR, strideR - run * 0.045, 0, -0.035 + side * 0.22 * stW);
+      S(b.sL, kneeL + Math.max(0, -s) * 0.055, 0, 0);
+      S(b.sR, kneeR + Math.max(0, s) * 0.055, 0, 0);
+      S(b.ftL, -strideL * 0.34 - kneeL * 0.22 + Math.max(0, s) * 0.12, 0, 0);
+      S(b.ftR, -strideR * 0.34 - kneeR * 0.22 + Math.max(0, -s) * 0.12, 0, 0);
+      // Le bassin contre-rotate légèrement le haut du corps, avec une oscillation verticale faible.
+      hipY += run ? (0.012 - Math.abs(Math.sin(ph * 2)) * 0.028 * amp) : (-0.006 - Math.abs(s) * 0.014);
+      lean = (mode === 'walk' ? 0.035 : 0.085 + 0.055 * amp) * (back < 0 ? -0.5 : 1);
+      S(b.spine, lean, s * 0.075 * amp, -side * 0.035 * stW);
+      S(b.chest, 0.012, -s * 0.055 * amp, 0);
+      S(b.hips, 0, -s * 0.075 * amp, s * 0.028 * amp + side * 0.025 * stW);
+      S(b.head, -lean * 0.58, -s * 0.025, -s * 0.012 * amp);
       if (mode === 'scared') {
-        S(b.uL, -2.5 + Math.sin(ph * 2) * 0.25, 0, 0.35); S(b.uR, -2.5 + Math.sin(ph * 2 + 1) * 0.25, 0, -0.35); S(b.fL, -0.5, 0, 0); S(b.fR, -0.5, 0, 0);
+        S(b.uL, -0.6 + Math.sin(ph * 1.6) * 0.12, 0, 0.18); S(b.uR, -0.55 + Math.sin(ph * 1.6 + 0.6) * 0.12, 0, -0.18);
+        S(b.fL, -0.28, 0, 0); S(b.fR, -0.28, 0, 0);
       } else {
-        const sw = (0.35 + 0.55 * amp) * (1 - 0.45 * stW), ea = 0.2 + 0.9 * amp * run + 0.15;
-        S(b.uL, s * sw, 0, 0.06); S(b.uR, -s * sw, 0, -0.06);
-        S(b.fL, -ea - Math.max(0, -s) * (0.25 + 0.4 * run) * amp, 0, 0); S(b.fR, -ea - Math.max(0, s) * (0.25 + 0.4 * run) * amp, 0, 0);
+        const armSwing = (mode === 'walk' ? 0.28 : 0.42) * (0.55 + 0.45 * amp) * (1 - 0.35 * stW);
+        S(b.uL, s * armSwing, 0, 0.055); S(b.uR, -s * armSwing, 0, -0.055);
+        S(b.fL, -0.16 - Math.max(0, -s) * (mode === 'run' ? 0.18 : 0.08), 0, 0);
+        S(b.fR, -0.16 - Math.max(0, s) * (mode === 'run' ? 0.18 : 0.08), 0, 0);
       }
     } else if (mode === 'drive') {
       const st = a.steer || 0;
@@ -3152,10 +4124,10 @@ function startGTAGame() {
       S(b.uL, -1.9 + fl * 0.3, 0, 0.5); S(b.uR, -1.7 - fl * 0.3, 0, -0.5); S(b.fL, -0.4, 0, 0); S(b.fR, -0.4, 0, 0);
       S(b.spine, -0.3, 0, 0.1); S(b.head, 0.2, fl * 0.15, 0);
     } else {
-      const br = Math.sin(h.t * 1.8) * 0.02, st = a.upper === 'aim', ws = st ? 0 : Math.sin(h.t * 0.5 + h.phase);   // respiration + appui alterné
-      S(b.tL, st ? -0.3 : Math.max(0, ws) * 0.05, 0, st ? 0.12 : 0.03 + Math.max(0, ws) * 0.03);
-      S(b.tR, st ? 0.18 : Math.max(0, -ws) * 0.05, 0, st ? -0.1 : -0.03 - Math.max(0, -ws) * 0.03);
-      S(b.sL, st ? 0.22 : 0.04 + Math.max(0, ws) * 0.1, 0, 0); S(b.sR, st ? 0.28 : 0.04 + Math.max(0, -ws) * 0.1, 0, 0); S(b.ftL, 0, 0, 0); S(b.ftR, 0, 0, 0);
+      const br = Math.sin(h.t * 1.8) * 0.02, st = a.upper === 'aim', ws = st ? 0 : Math.sin(h.t * 0.43 + h.phase);
+      S(b.tL, st ? -0.3 : Math.max(0, ws) * 0.035, 0, st ? 0.12 : 0.025 + Math.max(0, ws) * 0.018);
+      S(b.tR, st ? 0.18 : Math.max(0, -ws) * 0.035, 0, st ? -0.1 : -0.025 - Math.max(0, -ws) * 0.018);
+      S(b.sL, st ? 0.22 : 0.035 + Math.max(0, ws) * 0.065, 0, 0); S(b.sR, st ? 0.28 : 0.035 + Math.max(0, -ws) * 0.065, 0, 0); S(b.ftL, 0, 0, 0); S(b.ftR, 0, 0, 0);
       S(b.uL, 0.04 + br, 0, 0.08); S(b.uR, 0.04 - br, 0, -0.08); S(b.fL, -0.25, 0, 0); S(b.fR, -0.25, 0, 0);
       S(b.spine, br, ws * 0.03, 0); S(b.chest, br * 1.5, 0, 0); S(b.hips, 0, 0, ws * 0.035); S(b.head, -0.02, 0, 0);
       if (a.idle === 'phone') { S(b.uL, -0.75, 0, -0.15); S(b.uR, -0.75, 0, 0.15); S(b.fL, -1.5, 0, 0); S(b.fR, -1.5, 0, 0); S(b.head, 0.4, 0, 0); S(b.spine, 0.06, 0, 0); }
@@ -3235,6 +4207,7 @@ function startGTAGame() {
     applyHitOverlay(h, dt);
     // La rotation globale du pivot n'est plus additionnée aux rotations osseuses.
     if (h.pivot) h.pivot.rotation.set(0, 0, 0);
+    if (h.photoRig) animatePhotoHuman(h, a, dt);
   }
 
   // ---------- Particules & traces de tirs ----------
@@ -3452,6 +4425,7 @@ function startGTAGame() {
     tv = Math.min(tv, obstacleSpeed(c, cop));
     if (cop && P.mode === 'foot' && Math.hypot(P.x - c.x, P.z - c.z) < 11) tv = 0;
     let steer = clamp(diff * 3, -1, 1), sgn = 1;
+    c.steerVis = lerp(c.steerVis || 0, steer * 0.72, Math.min(1, dt * 7));
     if (c.revT > 0) { c.revT -= dt; tv = -6; steer = -steer; sgn = -1; }
     const acc = c.st.acc * 0.8;
     c.speed += clamp(tv - c.speed, -30 * dt, acc * dt);
@@ -3492,8 +4466,7 @@ function startGTAGame() {
       }
       c.speed *= 1 - 0.55 * Math.abs(dotf);
     }
-    if (Math.abs(c.x) > LIM) { c.x = clamp(c.x, -LIM, LIM); c.speed *= 0.6; }
-    if (Math.abs(c.z) > LIM) { c.z = clamp(c.z, -LIM, LIM); c.speed *= 0.6; }
+    const islandPos = clampToIsland(c.x, c.z, 28); if (islandPos[0] !== c.x || islandPos[1] !== c.z) { c.x = islandPos[0]; c.z = islandPos[1]; c.speed *= 0.6; }
   }
   const cweight = c => (c.kind === 'parked' ? 0.35 : c.kind === 'wreck' ? 0.2 : 1);
   function carVsCar(a, b) {
@@ -3561,7 +4534,7 @@ function startGTAGame() {
     const h = human || (cop ? buildHuman(COP_OUTFIT, true) : buildHuman(randomOutfit(), false));
     if (!cop) { const sc = R(0.94, 1.06); h.g.scale.set(sc, sc, sc); } else h.g.scale.set(1, 1, 1);
     scene.add(h.g);
-    const p = { kind, h, g: h.g, x: 0, z: 0, y: 0.18, yaw: 0, state: 'walk', hp: cop ? 70 : 40, bi: 0, bj: 0, s: 0, dir: 1, speed: R(1.3, 2.1), t: 0, anim: Math.random() * 6, dead: false, deadT: 0, fx: 0, fz: 0, shootT: R(0.5, 1.2), retT: 0, fallT: 0, flinch: 0, hitStagger: 0, hitVX: 0, hitVZ: 0, cine: null, y2: 0.18 };
+    const p = { kind, h, g: h.g, x: 0, z: 0, y: 0.18, yaw: 0, state: 'walk', hp: cop ? 70 : 40, bi: 0, bj: 0, s: 0, dir: 1, speed: R(1.3, 2.1), t: 0, anim: Math.random() * 6, dead: false, deadT: 0, fx: 0, fz: 0, shootT: R(0.5, 1.2), retT: 0, fallT: 0, flinch: 0, hitStagger: 0, hitVX: 0, hitVZ: 0, cine: null, y2: 0.18, photoLookIndex: rint(0, 5) };
     peds.push(p);
     return p;
   }
@@ -3576,6 +4549,8 @@ function startGTAGame() {
     const pos = ringPos(bl, p.s); p.x = pos[0]; p.z = pos[1];
   }
   for (let k = 0; k < 84; k++) { const p = makePed('ped'); placePed(p, 8, 260); }
+  // Le pack humain se charge en parallèle ; le jeu reste jouable avec les modèles intégrés si le CDN échoue.
+  loadPhotorealPedestrians();
 
   function scarePeds(x, z, r) {
     for (const p of peds) {
@@ -3600,6 +4575,7 @@ function startGTAGame() {
     p.dead = true; p.deadT = 0; p.hp = 0;
     p.fallT = 0; p.sprawl = R(-0.5, 0.5);
     collapseHuman(p.h, p.yaw, impact && impact.side ? impact.side : (p.sprawl >= 0 ? 1 : -1), impact || null);
+    if (p.h.photoModel) startPhotoHumanDeath(p, impact || null);
     burst(p.x, 1, p.z, 7, 'blood', 3);
     if (byPlayer) addHeat(p.kind === 'cop' ? 22 : 12);
     addPickup('cash', p.x + R(-0.5, 0.5), p.z + R(-0.5, 0.5), p.kind === 'cop' ? rint(100, 250) : rint(15, 110), true);
@@ -3625,6 +4601,8 @@ function startGTAGame() {
     }
   }
   function updatePeds(dt) {
+    photoHumanRefresh -= dt;
+    if (photoHumanRefresh <= 0) { photoHumanRefresh = 2.4; refreshPhotorealPeds(); }
     for (const p of peds) {
       if (p.dead) {
         p.deadT += dt; p.fallT += dt;
@@ -3632,11 +4610,26 @@ function startGTAGame() {
         const gy = groundY(p.x, p.z);
         p.g.position.set(p.x, gy, p.z);
         p.g.rotation.set(0, p.yaw, 0);
-        p.h.pivot.rotation.set(0, 0, 0);
-        p.h.mesh.castShadow = !!useRealShadows && Math.hypot(p.x - P.x, p.z - P.z) < 85;
-        p.h.mesh.receiveShadow = !!useRealShadows && Math.hypot(p.x - P.x, p.z - P.z) < 85;
-        updateRagdollHuman(p.h, dt);
+        if (p.h.photoModel && p.h.photoRoot) {
+          // Ne jamais réafficher le mannequin procédural quand un avatar détaillé
+          // meurt : il garde le même skin et reçoit une pose de chute dédiée.
+          p.h.photoRoot.visible = true;
+          p.h.photoModel.visible = true;
+          p.h.mesh.visible = false;
+          if (p.h.shadow) p.h.shadow.visible = false;
+          updatePhotoHumanDeath(p, dt);
+        } else {
+          p.h.mesh.castShadow = !!useRealShadows && Math.hypot(p.x - P.x, p.z - P.z) < 85;
+          p.h.mesh.receiveShadow = !!useRealShadows && Math.hypot(p.x - P.x, p.z - P.z) < 85;
+          updateRagdollHuman(p.h, dt);
+        }
         continue;
+      }
+      if (p.h.photoModel && p.kind === 'ped') {
+        p.h.photoModel.visible = true;
+        p.h.mesh.visible = false;
+        if (p.h.photoRoot) { p.h.photoRoot.visible = true; p.h.photoRoot.position.y = PHOTO_HUMAN_HEIGHT * 0.51; p.h.photoRoot.rotation.set(0, 0, 0); }
+        if (p.h.shadow) p.h.shadow.visible = false;
       }
       if (p.state === 'cine') {
         p.flinch = 0;
@@ -3687,7 +4680,7 @@ function startGTAGame() {
       p.g.visible = dd < 150; p.h.mesh.castShadow = useRealShadows && dd < 85; p.h.mesh.receiveShadow = useRealShadows && dd < 85;
       const gy = groundY(p.x, p.z);
       p.y = gy;
-      p.g.position.set(p.x, p.y, p.z); p.g.rotation.set(0, p.yaw, 0); if (p.h.pivot) p.h.pivot.rotation.set(0, 0, 0); if (p.h.shadow) p.h.shadow.visible = !useRealShadows;
+      p.g.position.set(p.x, p.y, p.z); p.g.rotation.set(0, p.yaw, 0); if (p.h.pivot) p.h.pivot.rotation.set(0, 0, 0); if (p.h.shadow) p.h.shadow.visible = !useRealShadows && !p.h.photoModel;
       const spd = Math.hypot(mvx, mvz) / Math.max(dt, 1e-4);
       p.flinch = Math.max(0, p.flinch - dt * 4);
       const mode = p.hitStagger > 0 ? 'stagger' : p.state === 'flee' ? 'scared' : spd > 3.4 ? 'run' : spd > 0.25 ? 'walk' : 'idle';
@@ -4080,7 +5073,7 @@ function startGTAGame() {
         }
       }
     }
-    P.x = clamp(P.x, -LIM, LIM); P.z = clamp(P.z, -LIM, LIM);
+    const safeIslandPos = clampToIsland(P.x, P.z, 24); P.x = safeIslandPos[0]; P.z = safeIslandPos[1];
     const gy = groundY(P.x, P.z);
     if (pressed.jump && P.y <= gy + 0.05) P.vy = 8;
     pressed.jump = false;
@@ -4131,6 +5124,13 @@ function startGTAGame() {
     for (let i = cars.length - 1; i >= 0; i--) {
       const c = cars[i];
       c.hitCd -= dt;
+      if (c.importedMixer) c.importedMixer.update(dt);
+      if (c.importedSteeringAction && c.importedMixer && c.steerVis !== undefined) {
+        const action = c.importedSteeringAction;
+        if (!action.isRunning()) { action.setLoop(THREE.LoopRepeat, Infinity); action.play(); }
+        action.time = (0.5 + clamp(c.steerVis || 0, -1, 1) * 0.35) * action.getClip().duration;
+        action.paused = true; c.importedMixer.update(0.00001);
+      }
       if (c.kind === 'player') {
         if (state === 'play') {
           const gas = Math.max(keys.up ? 1 : 0, jy > 0.25 ? jy : 0), brake = Math.max(keys.down ? 1 : 0, jy < -0.25 ? -jy : 0);
@@ -4191,7 +5191,14 @@ function startGTAGame() {
         c.roll += (clamp(yr * c.speed * 0.0045, -0.07, 0.07) - c.roll) * k;
       }
       c.lastSpeed = c.speed; c.lastAng = c.ang;
-      c.g.position.set(c.x, 0, c.z); c.g.rotation.set(c.pitch, c.ang, c.roll);
+      c.g.position.set(c.x, mountainHeight(c.x, c.z), c.z); c.g.rotation.set(c.pitch, c.ang, c.roll);
+      if (c.importedWheels && c.importedWheels.length) {
+        const roll = c.speed * dt / Math.max(0.22, c.st.wr);
+        for (const wheel of c.importedWheels) {
+          const sign = wheel.right ? -1 : 1;
+          wheel.node.rotation.set(wheel.base.x + sign * roll, wheel.base.y + (wheel.front ? c.steerVis * 0.42 : 0), wheel.base.z);
+        }
+      }
     }
   }
 
@@ -4946,6 +5953,25 @@ function startGTAGame() {
     try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
     try { if (eng) { eng.g.gain.value = 0; eng.o.stop(); eng = null; } } catch (e) {}
     try { if (scanEl) scanEl.style.display = scanPrev; } catch (e) {}
+    try { if (photoHumanStatusTimer) clearTimeout(photoHumanStatusTimer); if (photoHumanStatus && photoHumanStatus.parentNode) photoHumanStatus.parentNode.removeChild(photoHumanStatus); } catch (e) {}
+    try {
+      const disposedGeometry = new Set(), disposedMaterials = new Set(), disposedTextures = new Set(), disposedSkeletons = new Set();
+      for (const model of photoHumanTemplates) model.traverse(o => {
+        if (!o.isMesh) return;
+        if (o.geometry && !disposedGeometry.has(o.geometry)) { disposedGeometry.add(o.geometry); o.geometry.dispose(); }
+        if (o.isSkinnedMesh && o.skeleton && !disposedSkeletons.has(o.skeleton)) { disposedSkeletons.add(o.skeleton); o.skeleton.dispose(); }
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const material of mats) if (material && !disposedMaterials.has(material)) {
+          disposedMaterials.add(material);
+          for (const key of Object.keys(material)) {
+            const value = material[key];
+            if (value && value.isTexture && !disposedTextures.has(value)) { disposedTextures.add(value); value.dispose(); }
+          }
+          material.dispose();
+        }
+      });
+      photoHumanTemplates = [];
+    } catch (e) {}
     try { if (hud && hud.parentNode) hud.parentNode.removeChild(hud); if (styleEl.parentNode) styleEl.parentNode.removeChild(styleEl); } catch (e) {}
     try { for (const d of disposables) if (d && d.dispose) d.dispose(); } catch (e) {}
     try { disposeDetail(); } catch (e) {}
@@ -4960,9 +5986,15 @@ function startGTAGame() {
   };
 
   // ---------- Lancement ----------
+  // Les façades proches du point de départ sont détaillées dès la première image
+  // au lieu d'attendre leur création progressive pendant plusieurs secondes.
+  prebuildSpawnFacades();
   post = initPost();
   if (post) { const v = hud.querySelector('.g-vig'); if (v) v.style.display = 'none'; }
   setTimeout(() => toast('Ta voiture de sport est garée juste à côté — E pour monter', '#7fe8ff'), 400);
   loopId = requestAnimationFrame(frame);
   try { currentGameLoop = loopId; } catch (e) {}
+  // Chargement non bloquant : le monde et le jeu démarrent tout de suite,
+  // les GLB remplacent progressivement les modèles de secours s'ils répondent.
+  loadExternalWorldModels();
 }

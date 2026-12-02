@@ -327,7 +327,7 @@ const GAMES_REGISTRY = {
     badge: 'OPEN WORLD 3D',
     category: '3d',
     desc: 'Ville ouverte : conduis, braque la banque, fuis la police et deviens le roi de la ville.',
-    script: 'js/games/gta.js',
+    script: 'js/games/gta.js?v=29',
     initFn: 'startGTAGame',
     controls: 'ZQSD : bouger/conduire | Souris : caméra | Clic : tirer | E : monter | Espace : sauter',
     needs3D: true,
