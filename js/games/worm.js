@@ -536,6 +536,9 @@ function killWorm(worm, killer) {
       addCoins(earnedCoins);
     }
 
+    // Envoi du score au classement (sans écran de fin global : le menu Worm reste affiché)
+    if (typeof submitArbestScore === 'function') submitArbestScore('worm', lastGameScore);
+
     gameState = 'GAMEOVER';
 
     // Ouvre le menu automatique après un court délai visuel (1.2 sec)
