@@ -67,7 +67,7 @@
             box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
         }
         .logo { display: flex; align-items: center; text-decoration: none; color: var(--t-primary); font-family: 'Unbounded', sans-serif; font-weight: 900; font-size: 1.1rem; letter-spacing: -0.02em; }
-        .logo-img { height: 68px; width: auto; display: block; filter: drop-shadow(0 0 10px rgba(155, 92, 255, 0.45)); transition: transform 0.4s var(--ease-apple), filter 0.4s; }
+        .logo-img { height: 69px; width: auto; display: block; filter: drop-shadow(0 0 10px rgba(155, 92, 255, 0.45)); transition: transform 0.4s var(--ease-apple), filter 0.4s; }
         .logo:hover .logo-img { transform: scale(1.05) rotate(-2deg); filter: drop-shadow(0 0 16px rgba(155, 92, 255, 0.75)); }
         .logo.has-logo .logo-fallback { display: none; }
         .logo-fallback { display: flex; align-items: center; gap: 0.5rem; }
@@ -478,3 +478,14 @@
 
 /* Logo mobile */
 @media (max-width: 700px) { .logo-img { height: 34px; } }
+
+/* ---------- Catalogue texte (lisible par les moteurs de recherche) ---------- */
+.seo-catalog { position: relative; z-index: 1; max-width: 1200px; margin: 0 auto; padding: 0 2rem 4rem; }
+.seo-inner { background: var(--bg-elevated); border: 1px solid var(--border-glass); border-radius: 24px; padding: 2rem 2rem 1.6rem; }
+.seo-catalog h2 { font-family: 'Unbounded', sans-serif; font-weight: 700; font-size: 1.4rem; color: #fff; margin-bottom: 0.7rem; }
+.seo-catalog p { color: var(--t-secondary); line-height: 1.6; margin-bottom: 1.2rem; }
+.seo-catalog ul { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 0.8rem 1.2rem; }
+.seo-catalog li { color: var(--t-secondary); font-size: 0.9rem; line-height: 1.45; }
+.seo-catalog li strong { color: #fff; font-weight: 700; }
+.seo-catalog li span { color: var(--t-muted); }
+@media (max-width: 700px) { .seo-catalog { padding: 0 1rem 3rem; } .seo-inner { padding: 1.4rem 1.1rem; } }
