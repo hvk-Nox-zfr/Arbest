@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Classement — Arbest Arcade</title>
+    <meta name="description" content="Le classement des 100 meilleurs joueurs d'Arbest Arcade.">
+
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/favicon.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@300;500;700;900&family=Figtree:wght@400;500;600;700;800&family=Press+Start+2P&display=swap" rel="stylesheet">
+
+    <link rel="stylesheet" href="css/classement.css">
+</head>
+<body>
+
+    <div class="ambient-glow" aria-hidden="true">
+        <div class="ambient-grid"></div>
+        <div class="glow-orb cyan"></div>
+        <div class="glow-orb purple"></div>
+        <div class="glow-orb pink"></div>
+        <div class="scanline"></div>
+    </div>
+
+    <nav class="nav-bar">
+        <a href="index.html" class="nav-logo" aria-label="Arbest Arcade - accueil"><img class="nav-logo-img" src="images/logo.png" alt="Arbest Arcade"></a>
+        <div class="nav-links">
+            <a href="index.html#featured">À la une</a>
+            <a href="index.html#library">Tous les jeux</a>
+            <a href="classement.html" class="active" aria-current="page">Classement</a>
+        </div>
+        <!-- arbest-account.js ajoute ici les boutons Classement et compte -->
+        <div class="header-right"></div>
+    </nav>
+
+    <section class="hero">
+        <span class="live-tag reveal"><span class="live-dot"></span>TOP 100 · EN DIRECT</span>
+        <h1 class="reveal">CLASSEMENT<br><span class="gradient-text">MONDIAL</span></h1>
+        <p class="hero-sub reveal" style="transition-delay: .1s;">Les meilleurs joueurs d'Arbest Arcade. Chaque partie compte, chaque point te rapproche du sommet.</p>
+
+        <div class="hero-search reveal" style="transition-delay: .15s;">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            <input type="search" id="searchInput" placeholder="Rechercher un joueur…" autocomplete="off" aria-label="Rechercher un joueur">
+        </div>
+
+        <div id="you" class="you-pill reveal" hidden></div>
+    </section>
+
+    <section class="podium-section" id="podium-container" aria-label="Podium"></section>
+
+    <section class="list-section">
+        <div class="list-board reveal">
+            <div class="list-header">
+                <span>#</span>
+                <span>Joueur</span>
+                <span>Score total</span>
+            </div>
+            <div id="list-container"></div>
+        </div>
+    </section>
+
+    <script>
+        /* ============ Observateur d'apparition ============ */
+        const observer = new IntersectionObserver((entries, obs) => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) { entry.target.classList.add('active'); obs.unobserve(entry.target); }
+            });
+        }, { threshold: 0.1 });
+        const watch = (root) => root.querySelectorAll('.reveal').forEach(el => observer.observe(el));
+        watch(document);
+
+        /* ============ Données (Supabase) ============ */
+        const SB_URL = 'https://mhggkzpimxhatcgsrogc.supabase.co';
+        const SB_KEY = 'sb_publishable_L8MBq2_Khg9m944Oo7_MDA_BMqvF_1x';
+        const ME = (() => { try { return localStorage.getItem('arbest_pseudo'); } catch (e) { return null; } })();
+        const MY_POINTS = (() => { try { return parseInt(localStorage.getItem('arbest_points'), 10) || 0; } catch (e) { return 0; } })();
+        const REDUCE = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        let players = [];
+
+        const formatNum = (num) => Number(num).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+        const isMe = (name) => !!ME && name.toLowerCase() === ME.toLowerCase();
+
+        // Dégradé maillé stable, dérivé du pseudo
+        const getMeshGradient = (name) => {
+            let hash = 0;
+            for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
+            const h1 = Math.abs(hash) % 360, h2 = (h1 + 45) % 360, h3 = (h1 + 90) % 360;
+            return `background-color: hsl(${h1}, 70%, 38%);
+                background-image: radial-gradient(circle at 0% 0%, hsl(${h2}, 85%, 62%) 0%, transparent 60%),
+                                  radial-gradient(circle at 100% 100%, hsl(${h3}, 85%, 55%) 0%, transparent 60%);`;
+        };
+
+        // Compteur qui s'anime jusqu'à la valeur
+        const countUp = (node, to, ms = 1100) => {
+            if (REDUCE || !to) { node.textContent = formatNum(to); return; }
+            const t0 = performance.now();
+            const step = (t) => {
+                const k = Math.min((t - t0) / ms, 1);
+                node.textContent = formatNum(Math.round(to * (1 - Math.pow(1 - k, 3))));
+                if (k < 1) requestAnimationFrame(step);
+            };
+            requestAnimationFrame(step);
+        };
+
+        const load = async () => {
+            try {
+                const r = await fetch(SB_URL + '/rest/v1/rpc/top_players', {
+                    method: 'POST',
+                    headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+                    body: '{}'
+                });
+                const data = await r.json();
+                if (!r.ok) throw new Error(data.message || 'Erreur serveur');
+                players = data.map((p, i) => ({ rank: i + 1, name: p.pseudo, score: p.points }));
+            } catch (e) {
+                players = [];
+                const box = document.getElementById('list-container');
+                box.innerHTML = `<div class="list-status">Impossible de charger le classement : ${e.message}</div>`;
+            }
+            renderPodium();
+            renderList(players);
+            renderYou();
+        };
+
+        /* ============ Podium ============ */
+        const renderPodium = () => {
+            const container = document.getElementById('podium-container');
+            const top3 = [players[1], players[0], players[2]];      // visuel : 2, 1, 3
+            const classes = ['rank-2', 'rank-1', 'rank-3'];
+            const delays = [0.2, 0.1, 0.3];
+
+            container.innerHTML = top3.map((p, i) => {
+                if (!p) {
+                    return `
+                        <div class="podium-card rank-empty ${classes[i]} reveal" style="transition-delay: ${delays[i]}s">
+                            <div class="avatar-wrap"><div class="mesh-avatar">?</div><div class="rank-badge" style="--glow:#9ea3b5">${[2, 1, 3][i]}</div></div>
+                            <div class="podium-info"><div class="podium-name">En attente</div><div class="podium-score">—</div></div>
+                        </div>`;
+                }
+                const initial = p.name.charAt(0).toUpperCase();
+                const me = isMe(p.name) ? ' is-me' : '';
+                return `
+                    <div class="podium-card ${classes[i]} reveal${me}" style="transition-delay: ${delays[i]}s">
+                        <div class="avatar-wrap">
+                            <div class="mesh-avatar" style="${getMeshGradient(p.name)}">${initial}</div>
+                            <div class="rank-badge">${p.rank}</div>
+                        </div>
+                        <div class="podium-info">
+                            <div class="podium-name">${p.name}</div>
+                            <div class="podium-score" data-score="${p.score}">${formatNum(p.score)}</div>
+                        </div>
+                    </div>`;
+            }).join('');
+
+            container.querySelectorAll('.podium-card').forEach(card => observer.observe(card));
+            container.querySelectorAll('[data-score]').forEach(node => countUp(node, Number(node.dataset.score)));
+        };
+
+        /* ============ Liste ============ */
+        const renderList = (data) => {
+            const container = document.getElementById('list-container');
+            let listData = data.filter(p => p.rank > 3);
+
+            // Tant que le classement est court, on montre les places libres (sans les inventer)
+            const ghosts = [];
+            if (data.length < 10) {
+                for (let r = Math.max(data.length, 3) + 1; r <= 10; r++) ghosts.push(r);
+            }
+
+            const real = listData.map((p, i) => {
+                const initial = p.name.charAt(0).toUpperCase();
+                const delay = Math.min(i * 0.04, 0.6);
+                const me = isMe(p.name) ? ' is-me' : '';
+                return `
+                    <div class="list-row fade-in${me}" style="animation-delay: ${delay}s;">
+                        <div class="row-rank">${p.rank}</div>
+                        <div class="row-player">
+                            <div class="mesh-avatar" style="${getMeshGradient(p.name)}">${initial}</div>
+                            <div class="row-name">${p.name}${isMe(p.name) ? '<small>C\'est toi</small>' : ''}</div>
+                        </div>
+                        <div class="row-score">${formatNum(p.score)}</div>
+                    </div>`;
+            }).join('');
+
+            const placeholders = ghosts.map((r, i) => `
+                <div class="list-row is-ghost fade-in" style="animation-delay: ${Math.min((listData.length + i) * 0.04, 0.6)}s;">
+                    <div class="row-rank">${r}</div>
+                    <div class="row-player">
+                        <div class="mesh-avatar">?</div>
+                        <div class="row-name">Place libre</div>
+                    </div>
+                    <div class="row-score">—</div>
+                </div>`).join('');
+
+            container.innerHTML = real + placeholders;
+            if (!listData.length && !ghosts.length) {
+                container.innerHTML = `<div class="list-status">Aucun joueur trouvé.</div>`;
+            }
+            container.querySelectorAll('.row-score').forEach(node => {
+                const v = Number(node.textContent.replace(/\s/g, ''));
+                if (!isNaN(v) && v > 0) countUp(node, v, 900);
+            });
+        };
+
+        /* ============ Ta position ============ */
+        const renderYou = () => {
+            const box = document.getElementById('you');
+            if (!ME) return;
+            const idx = players.findIndex(p => isMe(p.name));
+            box.hidden = false;
+            box.innerHTML = idx >= 0
+                ? `<b>#${idx + 1}</b><span>${ME} · ${formatNum(players[idx].score)} pts</span>`
+                : `<b>HORS TOP</b><span>${ME} · ${formatNum(MY_POINTS)} pts</span>`;
+        };
+
+        /* ============ Recherche ============ */
+        document.getElementById('searchInput').addEventListener('input', (e) => {
+            const query = e.target.value.trim().toLowerCase();
+            const filtered = query === '' ? players : players.filter(p => p.name.toLowerCase().includes(query));
+            renderList(filtered);
+        });
+
+        load();
+    </script>
+
+    <script src="js/arbest-account.js?v=3"></script>
+</body>
+</html>

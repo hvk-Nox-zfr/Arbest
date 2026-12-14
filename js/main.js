@@ -160,6 +160,8 @@ let lastGameWas3D = false;  // le dernier jeu utilisait WebGL
 let soundEnabled = true;
 let currentCategoryFilter = 'all';
 const loadedScripts = new Set();
+let gameStartedAt = 0;   // début de la partie en cours (durée minimale vérifiée par le serveur)
+let scoreSent = false;   // un seul envoi de score par partie
 
 const MOBILE_SCRIPT = 'js/games/mobile.js';
 const THREE_URL = 'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js';
@@ -168,6 +170,18 @@ const THREE_URL = 'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.mi
 // REGISTRE DES JEUX ET CATÉGORIES
 // ============================================================
 const GAMES_REGISTRY = {
+  angry: {
+    title: 'ANGRY HERO',
+    badge: 'PHYSIQUE 2D',
+    category: 'action',
+    desc: 'Tire à la catapulte, détruis les tours et élimine les ennemis !',
+    script: 'js/games/angry.js',
+    initFn: 'startAngryGame',
+    controls: 'Clic & Glisse : Viser et tirer',
+    needs3D: false,
+    disabled: true,
+    isNew: true
+  },
   potager: {
     title: 'POTAGER VS MOMIES',
     badge: 'DÉFENSE 2D',
@@ -763,6 +777,9 @@ async function openGame(gameId) {
   window.scrollTo(0, 0);
 
   currentGameId = gameId;
+  gameStartedAt = Date.now();
+  if (window.ArbestAccount) window.ArbestAccount.startRun(gameId);
+  scoreSent = false;
   document.getElementById('game-overlay').classList.add('hidden');
   document.getElementById('current-score').innerText = '0';
   document.getElementById('game-title').innerText = gameConfig.title;
@@ -846,11 +863,19 @@ function updateHighScoresDisplay() {
   if (totalElem) totalElem.innerText = total;
 }
 
+function submitArbestScore(gameId, score) {
+  if (scoreSent || !window.ArbestAccount) return;
+  scoreSent = true;
+  window.ArbestAccount.submit(Math.max(0, Math.floor(Number(score) || 0)))
+    .catch(e => console.warn('Classement :', e.message));
+}
+
 function triggerGameOver(score) {
   // Un jeu déjà fermé ne doit ni afficher l'écran de fin ni toucher aux scores
   if (!currentGameId || !document.getElementById('game-view').classList.contains('active')) return;
   playSound(120, 0.5, 'sawtooth');
   updateHighScore(currentGameId, score);
+  submitArbestScore(currentGameId, score);
   document.getElementById('final-score').innerText = score;
   document.getElementById('game-overlay').classList.remove('hidden');
 }

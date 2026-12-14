@@ -134,11 +134,14 @@ function startGTAGame() {
   scene.environment = null;
 
   // ---------- Batch de géométrie : tout dans un seul mesh ----------
+  let XF = null;   // {cx, cz, c, s, dy} : rotation autour de Y + décalage vertical appliqués à toute géométrie émise
   function Batch() { this.p = []; this.n = []; this.c = []; this.u = []; this.i = []; this.si = []; this.sw = []; this.sk = -1; }
   Batch.prototype.quad = function (v, n, rgb, uv) {
-    const o = this.p.length / 3;
+    const o = this.p.length / 3, X = XF;
     for (let k = 0; k < 4; k++) {
-      this.p.push(v[k][0], v[k][1], v[k][2]); this.n.push(n[0], n[1], n[2]);
+      let px = v[k][0], py = v[k][1], pz = v[k][2], nx = n[0], ny = n[1], nz = n[2];
+      if (X) { const dx = px - X.cx, dz = pz - X.cz; px = X.cx + dx * X.c + dz * X.s; pz = X.cz - dx * X.s + dz * X.c; py += X.dy; const tx = nx * X.c + nz * X.s; nz = -nx * X.s + nz * X.c; nx = tx; }
+      this.p.push(px, py, pz); this.n.push(nx, ny, nz);
       this.c.push(rgb[0], rgb[1], rgb[2]); this.u.push(uv[k][0], uv[k][1]);
       if (this.sk >= 0) { this.si.push(this.sk, 0, 0, 0); this.sw.push(1, 0, 0, 0); }
     }
@@ -190,7 +193,9 @@ function startGTAGame() {
     }
     for (let i = 0; i < V.length; i++) {
       const q = nrm[i], l = Math.hypot(q[0], q[1], q[2]) || 1, c = colFn ? colFn(V[i]) : base;
-      this.p.push(V[i][0], V[i][1], V[i][2]); this.n.push(q[0] / l, q[1] / l, q[2] / l);
+      let px = V[i][0], py = V[i][1], pz = V[i][2], nx = q[0] / l, ny = q[1] / l, nz = q[2] / l;
+      if (XF) { const dx = px - XF.cx, dz = pz - XF.cz; px = XF.cx + dx * XF.c + dz * XF.s; pz = XF.cz - dx * XF.s + dz * XF.c; py += XF.dy; const tx = nx * XF.c + nz * XF.s; nz = -nx * XF.s + nz * XF.c; nx = tx; }
+      this.p.push(px, py, pz); this.n.push(nx, ny, nz);
       this.c.push(c[0], c[1], c[2]);
       if (uvFn) { const t = uvFn(V[i]); this.u.push(t[0], t[1]); } else this.u.push(0, 0);
       if (skinFn) { const sk = skinFn(V[i]); this.si.push(sk[0], sk[1], 0, 0); this.sw.push(sk[2], 1 - sk[2], 0, 0); }
@@ -285,6 +290,24 @@ function startGTAGame() {
     g.setIndex(this.i);
     disposables.push(g);
     return g;
+  };
+  // découpe en tuiles spatiales : chaque morceau a sa propre boîte englobante (culling efficace)
+  Batch.prototype.tiles = function (mat, cast, recv, T) {
+    T = T || 150; const P = this.p, N = this.n, C = this.c, U = this.u, I = this.i, groups = new Map(), out = [];
+    for (let k = 0; k < I.length; k += 3) {
+      const a = I[k], b = I[k + 1], c = I[k + 2], key = Math.floor((P[a * 3] + P[b * 3] + P[c * 3]) / (3 * T)) * 4096 + Math.floor((P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / (3 * T));
+      let g = groups.get(key); if (!g) groups.set(key, g = []); g.push(a, b, c);
+    }
+    for (const idx of groups.values()) {
+      const map = new Map(), B = new Batch(), ni = [];
+      for (const v of idx) {
+        let nv = map.get(v);
+        if (nv === undefined) { nv = B.p.length / 3; map.set(v, nv); B.p.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]); B.n.push(N[v * 3], N[v * 3 + 1], N[v * 3 + 2]); B.c.push(C[v * 3], C[v * 3 + 1], C[v * 3 + 2]); B.u.push(U[v * 2], U[v * 2 + 1]); }
+        ni.push(nv);
+      }
+      B.i = ni; out.push(B.mesh(mat, cast, recv));
+    }
+    return out;
   };
   Batch.prototype.mesh = function (mat, cast, recv) {
     const m = new THREE.Mesh(this.geo(), mat);
@@ -551,7 +574,12 @@ function startGTAGame() {
   const ckey = (ix, iz) => (ix + 200) * 1000 + (iz + 200);
   function addRect(x0, x1, z0, z1, h) {
     const r = { x0, x1, z0, z1, h }, m = 3;
-    for (let ix = Math.floor((x0 - m) / CELL); ix <= Math.floor((x1 + m) / CELL); ix++) for (let iz = Math.floor((z0 - m) / CELL); iz <= Math.floor((z1 + m) / CELL); iz++) {
+    let bx0 = x0, bx1 = x1, bz0 = z0, bz1 = z1;
+    if (XF) {
+      r.a = { cx: XF.cx, cz: XF.cz, c: XF.c, s: XF.s, dy: XF.dy }; bx0 = bz0 = 1e9; bx1 = bz1 = -1e9;
+      for (const [px, pz] of [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]) { const dx = px - XF.cx, dz = pz - XF.cz, wx = XF.cx + dx * XF.c + dz * XF.s, wz = XF.cz - dx * XF.s + dz * XF.c; bx0 = Math.min(bx0, wx); bx1 = Math.max(bx1, wx); bz0 = Math.min(bz0, wz); bz1 = Math.max(bz1, wz); }
+    }
+    for (let ix = Math.floor((bx0 - m) / CELL); ix <= Math.floor((bx1 + m) / CELL); ix++) for (let iz = Math.floor((bz0 - m) / CELL); iz <= Math.floor((bz1 + m) / CELL); iz++) {
       const k = ckey(ix, iz); let a = rectMap.get(k); if (!a) { a = []; rectMap.set(k, a); } a.push(r);
     }
   }
@@ -1447,7 +1475,7 @@ function startGTAGame() {
     ribbon(roadB, loop, 6.5, 0.07, WHITE, 8, true);
     ribbon(markB, offsetLine(loop, 0.25, true), 0.07, 0.1, ye, 0, true); ribbon(markB, offsetLine(loop, -0.25, true), 0.07, 0.1, ye, 0, true);
     ribbon(markB, offsetLine(loop, 5.8, true), 0.09, 0.1, wh, 0, true); ribbon(markB, offsetLine(loop, -5.8, true), 0.09, 0.1, wh, 0, true);
-    mapShapes.push({ line: loop, w: 13, c: '#8d939c', closed: true });
+    mapShapes.push({ line: loop, w: 13, c: '#8d939c', closed: true }); LOOPPTS = loop;
     const inw = i => { const a = loop[(i + N - 1) % N], b = loop[(i + 1) % N], tx = b[0] - a[0], tz = b[1] - a[1], l = Math.hypot(tx, tz) || 1; return [-tz / l, tx / l]; };
     for (let i = 0, kk = 0; i < N; i += 3, kk++) {
       const p = loop[i], n = inw(i), sgn = kk % 2 ? 1 : -1;
@@ -1507,7 +1535,7 @@ function startGTAGame() {
       for (let z = -300; z <= 300; z += 15) trail.push([tx(z), z]);
       ribbon(plainB, trail, 1.6, 0.1, hex2rgb(0x8a7a5a), 0, false);
       mapShapes.push({ rect: [-816, -320, 64, 640], c: '#2f5a2a' }, { line: trail, w: 3, c: '#8a7a5a' });
-      for (let k = 0; k < 110; k++) { const z = -320 + dr() * 640, x = -815 + dr() * 63; if (Math.abs(x - tx(z)) < 4 || Math.hypot(x + 780, z - 40) < 15) continue; addPine(x, z, 0.8 + dr() * 0.7); }
+      for (let k = 0; k < 110; k++) { const z = -320 + dr() * 640, x = -815 + dr() * 63; if (Math.abs(x - tx(z)) < 4 || Math.hypot(x + 780, z - 40) < 15 || roadDist(x, z) < 11) continue; addPine(x, z, 0.8 + dr() * 0.7); }
       addBuilding(-790, -774, 32, 48, 4.5, 'brick', 0x8a5a3a, { noShop: true, roof: 'gable', noDetail: true });
       for (let k = 0; k < 6; k++) { const a = k / 6 * TAU; plainB.box(-768 + Math.cos(a) * 0.6, 0.3, 40 + Math.sin(a) * 0.6, 0.9, 0.18, 0.18, 0x4a3626); }
       lampB.box(-768, 0.55, 40, 0.6, 0.5, 0.6, 0xff8a2a); glowPts.push([-768, 0.9, 40, 0]); addRect(-768.6, -767.4, 39.4, 40.6, 0.5); }
@@ -1533,6 +1561,7 @@ function startGTAGame() {
       if (x > 720 && z > -330 && z < 160) return true;
       if (x < -735) return true;
       if (z < -690 && Math.abs(x + 120) < 90) return true;
+      if (roadDist(x, z) < r + 18) return true;
       if (Math.hypot((x + 665) / 305, (z + 625) / 335) < 1.12) return true;
       return false;
     };
@@ -1547,7 +1576,7 @@ function startGTAGame() {
       mapShapes.push({ rect: [x - fw / 2, z - fd / 2, fw, fd], c: '#6d7f3a' });
       if (nf % 5 === 1) addBuilding(x + fw / 2 + 4, x + fw / 2 + 20, z - 6, z + 6, 7, 'stucco', 0xb03a2e, { noShop: true, roof: 'gable', noDetail: true });
     }
-    for (let tries = 0; tries < 240; tries++) { const x = (dr() * 2 - 1) * (LIM - 100), z = (dr() * 2 - 1) * (LIM - 100); if (!bad(x, z, 8)) addTree(x, z, 0.9 + dr() * 0.5); }
+    for (let tries = 0; tries < 240; tries++) { const x = (dr() * 2 - 1) * (LIM - 100), z = (dr() * 2 - 1) * (LIM - 100); if (!bad(x, z, 8) && roadDist(x, z) > 14) addTree(x, z, 0.9 + dr() * 0.5); }
     for (let i = 0; i < N; i += 7) { const p = loop[i], n = inw(i), sg = (i / 7) % 2 ? 1 : -1; addTree(p[0] + sg * n[0] * 13, p[1] + sg * n[1] * 13, 0.9 + dr() * 0.4); }
     { const mx = -560, mz = 460; if (!bad(mx, mz, 10)) {
       plainB.cyl(mx, 0.18, mz, 3.6, 3.6, 2.2, 2.2, 14, 10, 0xe8dcc4); plainB.cyl(mx, 14.2, mz, 2.6, 2.6, 0.2, 0.2, 3, 10, 0x8a4a33);
@@ -1628,7 +1657,354 @@ function startGTAGame() {
     plainB.box(x, 0.5, ZS[j], 0.8, 1, RW[j], 0xb5b2aa); plainB.box(x, 1.05, ZS[j], 0.82, 0.1, RW[j], 0xff7a1a); addRect(x - 0.4, x + 0.4, ZS[j] - RW[j] / 2, ZS[j] + RW[j] / 2, 1);
   }
 
+  // ============================================================
+  //  NATURE & ROUTES DE L'ÎLE (posées sur le relief existant : mountainHeight)
+  // ============================================================
+  const SQ = LIM + 24, TOWN = { x: -1030, z: 330, flat: 235, h: 0 };
+  const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  const hsh = (x, z) => { let h = Math.imul((x | 0) * 374761393 + (z | 0) * 668265263, 1274126177); h = Math.imul(h ^ (h >>> 13), 1103515245); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+  const vnoise = (x, z) => { const xi = Math.floor(x), zi = Math.floor(z), xf = x - xi, zf = z - zi, u = xf * xf * (3 - 2 * xf), v = zf * zf * (3 - 2 * zf); return lerp(lerp(hsh(xi, zi), hsh(xi + 1, zi), u), lerp(hsh(xi, zi + 1), hsh(xi + 1, zi + 1), u), v); };
+  const fbm = (x, z, o) => { let a = 0.5, s = 0, f = 1; for (let i = 0; i < o; i++) { s += a * vnoise(x * f, z * f); a *= 0.5; f *= 2.03; } return s; };
+  const terrainH = (x, z) => mountainHeight(x, z);
+  function terrainN(x, z) { const e = 1.5, gx = (terrainH(x + e, z) - terrainH(x - e, z)) / (2 * e), gz = (terrainH(x, z + e) - terrainH(x, z - e)) / (2 * e), l = Math.hypot(gx, 1, gz); return [-gx / l, 1 / l, -gz / l]; }
+  function catmull(pts, step) {
+    const out = [], P = [pts[0], ...pts, pts[pts.length - 1]];
+    for (let i = 1; i < P.length - 2; i++) {
+      const p0 = P[i - 1], p1 = P[i], p2 = P[i + 1], p3 = P[i + 2], len = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]), n = Math.max(2, Math.ceil(len / step));
+      for (let k = 0; k < n; k++) { const t = k / n, t2 = t * t, t3 = t2 * t; out.push([0, 1].map(c => 0.5 * ((2 * p1[c]) + (-p0[c] + p2[c]) * t + (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * t2 + (-p0[c] + 3 * p1[c] - 3 * p2[c] + p3[c]) * t3))); }
+    }
+    out.push(pts[pts.length - 1]); return out;
+  }
+  function wave(base, amp, wl) {   // lacets : décalage latéral sinusoïdal (nul aux extrémités)
+    const d = [0]; let s = 0;
+    for (let i = 1; i < base.length; i++) { s += Math.hypot(base[i][0] - base[i - 1][0], base[i][1] - base[i - 1][1]); d.push(s); }
+    return base.map((p, i) => {
+      const a = base[Math.max(0, i - 1)], b = base[Math.min(base.length - 1, i + 1)], tx = b[0] - a[0], tz = b[1] - a[1], l = Math.hypot(tx, tz) || 1, ramp = smooth(0, 120, i === 0 ? 0 : (i === base.length - 1 ? 0 : Math.min(d[i], s - d[i]))), o = amp * ramp * Math.sin(d[i] / wl * TAU);
+      return [p[0] - tz / l * o, p[1] + tx / l * o];
+    });
+  }
+  let LOOPPTS = null, _IR = null, _RG = null;
+  function islandRoads() {
+    if (_IR) return _IR;
+    const dens = (pts, step) => { const o = []; for (let i = 0; i < pts.length - 1; i++) { const n = Math.max(1, Math.ceil(Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) / step)); for (let k = 0; k < n; k++) o.push([lerp(pts[i][0], pts[i + 1][0], k / n), lerp(pts[i][1], pts[i + 1][1], k / n)]); } o.push(pts[pts.length - 1]); return o; };
+    const r1 = catmull(wave(dens([[-592, 0], [-690, 100], [-790, 205], [-880, 262], [-960, 290], [-1030, 302]], 12), 18, 240), 10);
+    _IR = [{ name: 'Route du Village', pts: r1, hw: 6.5, kind: 'main' }]; return _IR;
+  }
+  function roadDist(x, z) {   // distance à la route du village (grille de hachage)
+    if (!_RG) { _RG = new Map(); for (const r of islandRoads()) for (let i = 0; i < r.pts.length - 1; i++) { const a = r.pts[i], b = r.pts[i + 1], k = Math.floor((a[0] + b[0]) / 400) + ',' + Math.floor((a[1] + b[1]) / 400); let l = _RG.get(k); if (!l) _RG.set(k, l = []); l.push([a[0], a[1], b[0], b[1]]); } }
+    let best = 1e9; const cx = Math.floor(x / 100), cz = Math.floor(z / 100);
+    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const l = _RG.get(Math.floor((cx + i) / 2) + ',' + Math.floor((cz + j) / 2)); if (!l) continue; for (const s of l) { const dx = s[2] - s[0], dz = s[3] - s[1], l2 = dx * dx + dz * dz || 1, t = clamp(((x - s[0]) * dx + (z - s[1]) * dz) / l2, 0, 1), d = Math.hypot(x - (s[0] + dx * t), z - (s[1] + dz * t)); if (d < best) best = d; } }
+    return best;
+  }
+  // ruban de route à hauteur du relief
+  function ribbonT(B, pts, hw, off, col, tu, dash) {
+    const L = offsetLine(pts, hw, false), Rr = offsetLine(pts, -hw, false);
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (dash && i % dash[0] >= dash[1]) continue;
+      const q = [L[i], Rr[i], Rr[i + 1], L[i + 1]], v = q.map(p => [p[0], terrainH(p[0], p[1]) + off, p[1]]);
+      const e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]], e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
+      let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]; const l = Math.hypot(n[0], n[1], n[2]) || 1; n = [n[0] / l, n[1] / l, n[2] / l];
+      let vv = v; if (n[1] < 0) { vv = [v[0], v[3], v[2], v[1]]; n = [-n[0], -n[1], -n[2]]; }
+      B.quad(vv, n, col, tu ? vv.map(p => [p[0] / tu, p[2] / tu]) : ZUV);
+    }
+  }
+  // ---------- nature : forêts, prairies et rochers sur l'anneau extérieur de l'île (tuiles pour le culling) ----------
+  const TILE = 320, tiles = new Map();
+  function tileAt(x, z) { const k = Math.floor(x / TILE) + ',' + Math.floor(z / TILE); let t = tiles.get(k); if (!t) tiles.set(k, t = { p: new Batch() }); return t; }
+  function pineT(x, z, sc) {
+    const T = tileAt(x, z).p, y = terrainH(x, z) - 0.1, h = (7 + dr() * 6) * sc, g = [0x24492a, 0x2b5530, 0x1f4024, 0x2e5a2c][(dr() * 4) | 0];
+    T.cyl(x, y, z, 0.3 * sc, 0.3 * sc, 0.18 * sc, 0.18 * sc, h * 0.4, 5, 0x4a3626, false);
+    for (let k = 0; k < 3; k++) { const r = (2.5 - k * 0.7) * sc; T.cyl(x, y + h * 0.2 + k * h * 0.26, z, r, r, 0.05, 0.05, h * 0.38, 6, g, false); }
+  }
+  function oakT(x, z, sc) {
+    const t = tileAt(x, z), y = terrainH(x, z) - 0.1, h = (3.6 + dr() * 1.6) * sc, g = [0x3d6b2a, 0x4a7a32, 0x35602a][(dr() * 3) | 0];
+    t.p.cyl(x, y, z, 0.32 * sc, 0.32 * sc, 0.2 * sc, 0.2 * sc, h, 5, 0x5a4330, false);
+    for (let k = 0; k < 3; k++) { const a = dr() * TAU, r = (k ? 1.6 : 0) * sc; t.p.sphere(x + Math.cos(a) * r, y + h + (k ? 0.6 : 1.3) * sc, z + Math.sin(a) * r, 2.3 * sc, 1.8 * sc, 2.3 * sc, g, 6, 4); }
+  }
+  function rockT(x, z, sc) { const t = tileAt(x, z).p, y = terrainH(x, z); t.sphere(x, y + 0.25 * sc, z, 1.4 * sc, 0.8 * sc, 1.2 * sc, [0x77736b, 0x8a857b, 0x6a665f][(dr() * 3) | 0], 6, 4, 0.5); }
+  const inPort = (x, z) => x > 690 && z > -340 && z < 180, inBeach = (x, z) => z > 780 && Math.abs(x) < 560;
+  function ringForest(x, z) {   // densité 0..1 des zones boisées
+    const r = Math.hypot(x, z), a = Math.atan2(z, x), coast = coastRadius(a);
+    if (Math.max(Math.abs(x), Math.abs(z)) < SQ + 50 || r > coast - 120) return 0;
+    if (Math.hypot(x - TOWN.x, z - TOWN.z) < TOWN.flat + 40) return 0;
+    if (Math.hypot((x + 665) / 305, (z + 625) / 335) < 1.25) return 0;
+    if (inPort(x, z) || inBeach(x, z)) return 0;
+    if (Math.hypot(x - (LIM - 70), z + (LIM - 70)) < 90) return 0;    // phare
+    if (roadDist(x, z) < 12) return 0;
+    return clamp((fbm(x * 0.0032 + 4, z * 0.0032 - 2, 4) - 0.47) * 3.4, 0, 1);
+  }
+  function scatterNature() {
+    const q = qHigh ? 1 : 0.6, step = 19;
+    for (let z = -1400; z < 1400; z += step) for (let x = -1420; x < 1420; x += step) {
+      const px = x + dr() * step, pz = z + dr() * step, f = ringForest(px, pz);
+      if (f > 0.06 && dr() < f * 0.95 * q) { if (dr() < 0.7) pineT(px, pz, 0.8 + dr() * 0.8); else oakT(px, pz, 0.8 + dr() * 0.6); }
+      else if (f <= 0.06 && Math.max(Math.abs(px), Math.abs(pz)) > SQ + 60 && Math.hypot(px - TOWN.x, pz - TOWN.z) > TOWN.flat + 25 && !inPort(px, pz) && !inBeach(px, pz) && Math.hypot((px + 665) / 305, (pz + 625) / 335) > 1.25) {
+        const r = Math.hypot(px, pz), coast = coastRadius(Math.atan2(pz, px));
+        if (r < coast - 140 && dr() < 0.006 * q) { const fc = [0xe84a6a, 0xf1c40f, 0xffffff, 0xb06ae0, 0xff8a2a][(dr() * 5) | 0], t = tileAt(px, pz).p; for (let k = 0; k < 6; k++) t.sphere(px + (dr() - 0.5) * 4, 0.25, pz + (dr() - 0.5) * 4, 0.1, 0.1, 0.1, fc, 4, 3); }
+        else if (r > coast - 220 && r < coast - 90 && dr() < 0.012 * q) rockT(px, pz, 0.8 + dr() * 2.4);
+      }
+    }
+  }
+  function buildIsland() {
+    const s0 = seed, wh = hex2rgb(0xf2f2f2), ye = hex2rgb(0xe8c200);
+    for (const r of islandRoads()) {
+      ribbonT(roadB, r.pts, r.hw, 0.1, WHITE, 8);
+      ribbonT(markB, offsetLine(r.pts, 0.2, false), 0.06, 0.14, ye, 0); ribbonT(markB, offsetLine(r.pts, -0.2, false), 0.06, 0.14, ye, 0);
+      ribbonT(markB, offsetLine(r.pts, r.hw - 0.6, false), 0.07, 0.14, wh, 0); ribbonT(markB, offsetLine(r.pts, -(r.hw - 0.6), false), 0.07, 0.14, wh, 0);
+      mapShapes.push({ line: r.pts, w: 11, c: '#9a968e' });
+    }
+    scatterNature();
+    mapShapes.push({ rect: [TOWN.x - TOWN.flat, TOWN.z - TOWN.flat, TOWN.flat * 2, TOWN.flat * 2], c: '#8a8f78' });
+    for (const t of tiles.values()) if (t.p.p.length) scene.add(t.p.mesh(plainMat, qHigh, false));
+    seed = s0;
+  }
+  // ============================================================
+  //  VILLAGE DE ROCHE-FLEURIE : rues courbes, ruelles, maisons variées, place, marquages
+  // ============================================================
+  const VST = [], VLOTS = [];
+  const SUPER = { x0: -1154, x1: -1110, z0: 340, z1: 370 };   // supermarché (aligné sur la rue du Marché)
+  function sampleAlong(pts, step) {
+    const out = []; let acc = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1]), tx = (b[0] - a[0]) / (l || 1), tz = (b[1] - a[1]) / (l || 1);
+      let s = (acc === 0 ? 0 : step - acc); while (s < l) { out.push({ x: a[0] + tx * s, z: a[1] + tz * s, tx, tz }); s += step; } acc = (acc + l) % step;
+    }
+    return out;
+  }
+  function streetClear(x, z, skip) {   // marge entre le point et la route la plus proche (distance - demi-largeur)
+    let best = 1e9;
+    for (let k = 0; k < VST.length; k++) {
+      if (k === skip) continue; const st = VST[k], P = st.pts;
+      for (let i = 0; i < P.length - 1; i++) { const a = P[i], b = P[i + 1], dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz || 1, t = clamp(((x - a[0]) * dx + (z - a[1]) * dz) / l2, 0, 1), d = Math.hypot(x - (a[0] + dx * t), z - (a[1] + dz * t)) - st.hw; if (d < best) best = d; }
+    }
+    return best;
+  }
+  function obbCorners(cx, cz, w, d, a) { const c = Math.cos(a), s = Math.sin(a), out = []; for (const [lx, lz] of [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]]) out.push([cx + lx * c + lz * s, cz - lx * s + lz * c]); return out; }
+  function obbOverlap(A, B, m) {   // SAT avec marge
+    for (const P of [A, B]) for (let i = 0; i < 4; i++) {
+      const a = P[i], b = P[(i + 1) % 4], nx = a[1] - b[1], nz = b[0] - a[0], l = Math.hypot(nx, nz) || 1; let minA = 1e9, maxA = -1e9, minB = 1e9, maxB = -1e9;
+      for (const p of A) { const v = (p[0] * nx + p[1] * nz) / l; minA = Math.min(minA, v); maxA = Math.max(maxA, v); }
+      for (const p of B) { const v = (p[0] * nx + p[1] * nz) / l; minB = Math.min(minB, v); maxB = Math.max(maxB, v); }
+      if (maxA + m < minB || maxB + m < minA) return false;
+    }
+    return true;
+  }
+  function villageLayout() {
+    if (VST.length) return;
+    const T = TOWN, add = (name, ctrl, hw, kind) => VST.push({ name, pts: catmull(ctrl, 8), hw, kind });
+    const ring = []; for (let i = 0; i <= 48; i++) { const a = i / 48 * TAU; ring.push([T.x + Math.cos(a) * 28, T.z + Math.sin(a) * 28]); }
+    VST.push({ name: 'Place du Marché', pts: ring, hw: 4.5, kind: 'ring' });
+    add('Rue du Marché', [[-1058, 330], [-1100, 330], [-1160, 330], [-1215, 316], [-1262, 284], [-1290, 236]], 5, 'main');
+    add("Rue de l'Église", [[-1016, 354], [-996, 400], [-984, 452], [-1000, 502], [-1034, 540]], 5, 'main');
+    add('Corniche', [[-1002, 330], [-950, 340], [-890, 372], [-835, 420], [-805, 485]], 5, 'main');
+    add('Chemin des Lilas', [[-950, 340], [-930, 298], [-898, 266], [-862, 262], [-840, 292], [-856, 332], [-889, 360]], 4, 'res');
+    add('Rue des Pêcheurs', [[-1092, 330], [-1094, 382], [-1114, 432], [-1160, 474]], 4, 'res');
+    add('Ruelle du Four', [[-1130, 325], [-1126, 285], [-1102, 252]], 2, 'alley');
+    add('Ruelle des Chats', [[-1040, 356], [-1058, 398], [-1056, 432]], 2, 'alley');
+    add('Venelle Sud', [[-994, 428], [-1030, 440], [-1076, 444]], 2, 'alley');
+    // lots réservés (bâtiments spéciaux)
+    const SP = [];
+    const reserve = (cx, cz, w, d, a, type, extra) => { const L = Object.assign({ cx, cz, w, d, a, type, fz: 1, h: 10 }, extra || {}); VLOTS.push(L); SP.push(obbCorners(cx, cz, w + 6, d + 6, a)); return L; };
+    reserve((SUPER.x0 + SUPER.x1) / 2, (SUPER.z0 + SUPER.z1) / 2, SUPER.x1 - SUPER.x0, SUPER.z1 - SUPER.z0, 0, 'super', { h: 6.5 });
+    const faceA = (cx, cz) => Math.atan2(-(T.x - cx) * 0 - (T.z - cz) * 0, 1);   // (non utilisé)
+    // mairie + église + station-service + café
+    reserve(-1078, 288, 22, 14, 0.5, 'hall', { h: 13 });
+    reserve(-1096, 398, 16, 28, 0.25, 'church', { h: 14 });
+    reserve(-938, 392, 22, 14, -0.45, 'gas', { h: 4.5 });
+    // maisons le long des rues
+    for (let si = 1; si < VST.length; si++) {
+      const st = VST[si], L = st.pts.reduce((s, p, i) => i ? s + Math.hypot(p[0] - st.pts[i - 1][0], p[1] - st.pts[i - 1][1]) : 0, 0), samples = sampleAlong(st.pts, 2);
+      for (const side of [1, -1]) {
+        let k = 6;
+        while (k < samples.length - 6) {
+          const p = samples[k], nx = -p.tz * side, nz = p.tx * side, dc = Math.hypot(p.x - T.x, p.z - T.z);
+          let type, w, d, h;
+          if (st.kind === 'alley') { type = 'shed'; w = 4 + dr() * 3; d = 4 + dr() * 3; h = 3.5 + dr() * 2; }
+          else if (dc < 90 && st.kind !== 'res') { type = dr() < 0.2 ? 'apt' : 'shop'; w = type === 'apt' ? 13 + dr() * 6 : 7 + dr() * 3; d = type === 'apt' ? 12 : 9 + dr() * 2; h = type === 'apt' ? 14 + dr() * 6 : 8.5 + dr() * 5; }
+          else if (dc < 150) { type = dr() < 0.25 ? 'villa' : 'house'; w = type === 'villa' ? 13 + dr() * 3 : 8 + dr() * 3; d = type === 'villa' ? 11 + dr() * 2 : 8 + dr() * 2; h = type === 'villa' ? 7 + dr() * 1.5 : 5.2 + dr() * 2; }
+          else { type = dr() < 0.5 ? 'villa' : 'house'; w = 9 + dr() * 6; d = 8 + dr() * 3; h = 5.5 + dr() * 2.5; }
+          const setb = st.hw + 3.5 + (type === 'shop' || type === 'apt' ? 0.4 : (st.kind === 'alley' ? 0.8 : 1.5 + dr() * 4)), off = setb + d / 2, cx = p.x + nx * off, cz = p.z + nz * off, a = Math.atan2(-p.tz, p.tx) + (side < 0 ? 0 : 0);
+          const cor = obbCorners(cx, cz, w, d, a); let ok = Math.hypot(cx - T.x, cz - T.z) < TOWN.flat - 14;
+          if (ok) for (const [x, z] of cor.concat(cor.map((q, i) => [(q[0] + cor[(i + 1) % 4][0]) / 2, (q[1] + cor[(i + 1) % 4][1]) / 2]), [[cx, cz]])) if (streetClear(x, z, -1) < 2.4 + (st.kind === 'alley' ? -0.8 : 0)) { ok = false; break; }
+          if (ok) for (const o of SP) if (obbOverlap(cor, o, 0)) { ok = false; break; }
+          if (ok) for (const o of VLOTS) if (obbOverlap(cor, obbCorners(o.cx, o.cz, o.w, o.d, o.a), type === 'shop' ? 0.1 : 1.2)) { ok = false; break; }
+          if (ok) { VLOTS.push({ cx, cz, w, d, a, type, fz: side > 0 ? -1 : 1, h }); k += Math.ceil((w + (type === 'shop' ? 0.2 : 1 + dr() * 3)) / 2); } else k += 2;
+        }
+      }
+    }
+  }
+  const PAL = { stucco: [0xe8d9b5, 0xd9c7a0, 0xe9b8a0, 0xb8d0c8, 0xf0e6d2, 0xd8a07a, 0x9fb8d0, 0xe6c8c0], brick: [0xb5654a, 0xa6583e, 0x93513c, 0xc27a5c], concrete: [0xcfcfc8, 0xc4c8cc, 0xd8d4c8] };
+  function withXF(cx, cz, a, dy, fn) { const prev = XF; XF = { cx, cz, c: Math.cos(a), s: Math.sin(a), dy }; try { fn(); } finally { XF = prev; } }
+  // feux tricolores animés de la place
+  const VTL = { mats: null, heads: 0 };
+  function addVTL(x, z, tx, tz, grp) {
+    if (!VTL.mats) { VTL.mats = {}; for (const g of ['A', 'B']) for (const c of ['r', 'y', 'g']) { VTL.mats[g + c] = new THREE.MeshBasicMaterial({ color: 0x331111 }); disposables.push(VTL.mats[g + c]); } VTL.geo = new THREE.SphereGeometry(0.13, 8, 6); disposables.push(VTL.geo); VTL.t = 0; }
+    const y = TOWN.h;
+    withXF(x, z, 0, 0, () => { plainB.cyl(x, 0.18 + y - 0.18, z, 0.1, 0.1, 0.07, 0.07, 3.6, 8, 0x3b3f45); plainB.box(x + tx * 0.2, y + 3.9, z + tz * 0.2, 0.42, 1.2, 0.42, 0x1b1d20); addRect(x - 0.3, x + 0.3, z - 0.3, z + 0.3, 4); });
+    [['r', 4.35], ['y', 3.9], ['g', 3.45]].forEach(([c, hh]) => { const m = new THREE.Mesh(VTL.geo, VTL.mats[grp + c]); m.position.set(x + tx * 0.45, y + hh, z + tz * 0.45); scene.add(m); disposables.push(); });
+    VTL.heads++;
+  }
+  function updateVTL(dt) {
+    if (!VTL.mats) return; VTL.t = (VTL.t + dt) % 14;
+    const t = VTL.t, A = t < 6 ? 'g' : t < 7 ? 'y' : 'r', B = t < 7 ? 'r' : t < 13 ? 'g' : 'y', col = { r: [0xff2a2a, 0x331111], y: [0xffc020, 0x332a10], g: [0x30ff60, 0x103318] };
+    for (const [grp, st] of [['A', A], ['B', B]]) for (const c of ['r', 'y', 'g']) VTL.mats[grp + c].color.setHex(col[c][c === st ? 0 : 1]);
+  }
+  function addStopSign(x, z, tx, tz) {
+    const y = TOWN.h; withXF(x, z, 0, 0, () => { plainB.cyl(x, y - 0.18 + 0.18, z, 0.04, 0.04, 0.04, 0.04, 2.3, 6, 0x6a6f76); plainB.cyl(x + tx * 0.06, y + 2.1, z + tz * 0.06, 0.38, 0.38, 0.38, 0.38, 0.04, 8, 0xc0281f); addRect(x - 0.15, x + 0.15, z - 0.15, z + 0.15, 2.5); });
+  }
+  function buildVillageLot(L) {
+    const y = TOWN.h, hw = L.w / 2, hd = L.d / 2, pal = L.type === 'apt' ? PAL.concrete : (dr() < 0.3 ? PAL.brick : PAL.stucco), col = pal[(dr() * pal.length) | 0];
+    withXF(L.cx, L.cz, L.a, y - 0.18, () => {
+      const x0 = L.cx - hw, x1 = L.cx + hw, z0 = L.cz - hd, z1 = L.cz + hd, fz = L.fz;
+      if (L.type === 'super') return;
+      if (L.type === 'gas') {
+        addBuilding(x0 + 2, x0 + 9, z0 + 1, z0 + 7, 3.4, 'concrete', 0xd8d4c8, { noShop: true, noDetail: true });
+        plainB.box(L.cx + 2, 5.4, L.cz + 3, 16, 0.5, 10, 0xd0302a); plainB.box(L.cx + 2, 5.0, L.cz + 3, 16, 0.12, 10, 0xf2f2f2);
+        for (const sx of [-1, 1]) for (const sz of [-1, 1]) plainB.box(L.cx + 2 + sx * 7, 2.8, L.cz + 3 + sz * 4, 0.35, 5.2, 0.35, 0xd8d8d8);
+        for (const sx of [-4, 4]) { plainB.box(L.cx + 2 + sx, 1.0, L.cz + 3, 0.7, 1.7, 0.45, 0xd0302a); plainB.box(L.cx + 2 + sx, 1.4, L.cz + 3.24, 0.4, 0.5, 0.05, 0x2a2d33); addRect(L.cx + 1.6 + sx, L.cx + 2.4 + sx, L.cz + 2.7, L.cz + 3.3, 1.8); }
+        lampB.box(L.cx + 2, 5.15, L.cz + 3, 6, 0.1, 0.4, 0xfff1c8);
+        return;
+      }
+      if (L.type === 'church') {
+        addBuilding(x0, x1, z0 + 8, z1, 11, 'stucco', 0xe9e2d0, { noShop: true, roof: 'gable', noDetail: true });
+        addBuilding(x0 + 4, x0 + 12, z0, z0 + 9, 24, 'stucco', 0xe9e2d0, { noShop: true, noDetail: true, noTier: true });
+        plainB.box(x0 + 8, 26.5, z0 + 4.5, 0.4, 3, 0.4, 0xd4af37); plainB.box(x0 + 8, 27.2, z0 + 4.5, 2, 0.4, 0.4, 0xd4af37);
+        return;
+      }
+      if (L.type === 'hall') {
+        addBuilding(x0, x1, z0, z1, 11, 'brick', 0xd6c7a8, { noShop: true, noDetail: true });
+        plainB.box(L.cx, 14.5, L.cz, 5, 5, 5, 0xe4dccb); plainB.cyl(L.cx, 17, L.cz, 3, 3, 0.1, 0.1, 3, 8, 0x4a6a58);
+        plainB.box(L.cx, 15.2, L.cz + hd * fz + 2.6 * fz, 3, 3, 0.25, 0xf2f2e8); lampB.box(L.cx, 15.2, L.cz + 2.7, 2, 2, 0.1, 0xfff1c8);
+        for (let k = -2; k <= 2; k++) plainB.box(L.cx + k * 3.2, 3.8, z1 + 0.9, 0.9, 7.6, 0.9, 0xe9e5da);
+        return;
+      }
+      const style = L.type === 'apt' ? 'concrete' : (pal === PAL.brick ? 'brick' : 'stucco');
+      addBuilding(x0, x1, z0, z1, L.h, style, col, { noShop: L.type !== 'shop', roof: (L.type === 'house' || L.type === 'villa' || L.type === 'shed') ? 'gable' : undefined, noDetail: true, noTier: true });
+      const fzz = fz > 0 ? z1 : z0;
+      if (L.type === 'shop') {   // auvent + enseigne
+        const ac = [0xc0392b, 0x2e6fd0, 0x2f7a4a, 0xe67e22, 0x8e44ad][(dr() * 5) | 0];
+        plainB.box(L.cx, y + 3.6 - 0.18 + 0.18 - y + y, fzz + fz * 1.3, L.w * 0.9, 0.18, 2.6, ac);
+        lampB.box(L.cx, 3.0, fzz + fz * 0.08, L.w * 0.55, 0.5, 0.06, 0xfff1c8);
+      } else if (L.type === 'house' || L.type === 'villa') {
+        plainB.box(L.cx + L.w * 0.25 * (dr() < 0.5 ? 1 : -1), 0.5, fzz + fz * 1.2, 2.6, 0.2, 2.2, 0xcfc8b8);                 // perron
+        plainB.box(L.cx + 1.5, 1.45, fzz + fz * 0.05, 0.9, 1.7, 0.08, [0x6a3b22, 0x2c4a6e, 0x2f5a40, 0xa03a2a][(dr() * 4) | 0]);   // porte
+        plainB.box(L.cx - hw * 0.5, L.h + 1.2, L.cz - hd * 0.3, 0.9, 2.4, 0.9, 0x8a5a3a);                                          // cheminée
+        for (let k = -1; k <= 1; k += 2) plainB.box(L.cx + k * (hw * 0.7), 0.5, fzz + fz * 4.2, 0.1, 1, 0.1, 0xf2f2f2);
+        plainB.box(L.cx, 0.45, fzz + fz * 4.2, L.w * 1.0, 0.07, 0.07, 0xf2f2f2); plainB.box(L.cx, 0.2, fzz + fz * 4.2, L.w, 0.35, 0.05, 0x8fb46a);
+        if (L.type === 'villa') { plainB.box(L.cx, 0.1, L.cz - hd - 5.5, 6, 0.12, 4, 0x38a3d8); plainB.box(L.cx, 0.07, L.cz - hd - 5.5, 6.6, 0.1, 4.6, 0xe6e2d6); }
+        addTree(L.cx + hw + 2.5, L.cz - hd * 0.5, 0.8 + dr() * 0.4);
+      }
+    });
+  }
+  function buildVillage() {
+    const s0 = seed; villageLayout();
+    const wh = hex2rgb(0xf2f2f2), ye = hex2rgb(0xe8c200), T = TOWN;
+    // routes, trottoirs, marquages
+    VST.forEach((st, si) => {
+      ribbonT(roadB, st.pts, st.hw, 0.1, WHITE, 8);
+      mapShapes.push({ line: st.pts, w: st.hw * 1.6, c: st.kind === 'alley' ? '#7e8086' : '#9a968e' });
+      if (st.kind === 'main') { ribbonT(markB, offsetLine(st.pts, 0.2, false), 0.06, 0.14, ye, 0); ribbonT(markB, offsetLine(st.pts, -0.2, false), 0.06, 0.14, ye, 0); }
+      else if (st.kind === 'res' || st.kind === 'ring') ribbonT(markB, st.pts, 0.08, 0.14, wh, 0, [3, 2]);
+      if (st.kind !== 'alley') { ribbonT(markB, offsetLine(st.pts, st.hw - 0.5, false), 0.07, 0.14, wh, 0); ribbonT(markB, offsetLine(st.pts, -(st.hw - 0.5), false), 0.07, 0.14, wh, 0); }
+      for (const side of [1, -1]) {   // trottoirs, interrompus aux carrefours
+        const off = offsetLine(st.pts, side * (st.hw + 1.75), false); let run = [];
+        const flush = () => { if (run.length > 1) ribbonT(walkB, run, 1.75, 0.2, WHITE, 4); run = []; };
+        off.forEach((p, i) => { if (streetClear(p[0], p[1], si) > 0.6 || st.kind === 'ring') run.push(p); else flush(); }); flush();
+      }
+    });
+    // place pavée, fontaine
+    plainB.cyl(T.x, T.h - 0.1, T.z, 24, 24, 24, 24, 0.24, 28, 0xb9ae9a);
+    plainB.cyl(T.x, T.h + 0.14, T.z, 6.5, 6.5, 6.5, 6.5, 0.7, 20, 0xcfc8b8); plainB.cyl(T.x, T.h + 0.5, T.z, 5.7, 5.7, 5.7, 5.7, 0.3, 20, 0x3a95c8);
+    plainB.cyl(T.x, T.h + 0.5, T.z, 0.5, 0.5, 0.35, 0.35, 2.4, 10, 0xcfc8b8); plainB.sphere(T.x, T.h + 3.1, T.z, 1.1, 0.5, 1.1, 0x3a95c8, 10, 5); addRect(T.x - 6.6, T.x + 6.6, T.z - 6.6, T.z + 6.6, 1);
+    withXF(T.x, T.z, 0, T.h - 0.18, () => {
+      for (let k = 0; k < 6; k++) { const a = k / 6 * TAU + 0.3; plainB.box(T.x + Math.cos(a) * 15, 0.55, T.z + Math.sin(a) * 15, 2.2, 0.12, 0.6, 0x8b5a2b); plainB.box(T.x + Math.cos(a) * 15, 0.3, T.z + Math.sin(a) * 15, 2.0, 0.4, 0.5, 0x4a3a2a); addRect(T.x + Math.cos(a) * 15 - 1.1, T.x + Math.cos(a) * 15 + 1.1, T.z + Math.sin(a) * 15 - 0.4, T.z + Math.sin(a) * 15 + 0.4, 0.9); }
+      for (let k = 0; k < 4; k++) { const a = k / 4 * TAU + 0.8, x = T.x + Math.cos(a) * 19, z = T.z + Math.sin(a) * 19; plainB.box(x, 1.3, z, 3.2, 0.1, 2.2, [0xc0392b, 0x2e6fd0, 0xf1c40f, 0x2f7a4a][k]); for (const sx of [-1, 1]) plainB.box(x + sx * 1.4, 0.7, z + 0.9, 0.08, 1.4, 0.08, 0x5a4a3a); plainB.box(x, 0.55, z, 2.6, 0.5, 1.6, 0xa88a5a); addRect(x - 1.6, x + 1.6, z - 1.1, z + 1.1, 1.4); }
+    });
+    // feux tricolores aux entrées de la place + passages piétons + lignes d'arrêt
+    const entries = [['N', T.x, T.z - 28, 0, -1, 'A'], ['W', T.x - 28, T.z, -1, 0, 'B'], ['E', T.x + 28, T.z, 1, 0, 'B'], ['S', T.x + 14, T.z + 24.2, 0.5, 0.87, 'A']];
+    for (const [nm, ex, ez, dx, dz, grp] of entries) {
+      const px = ex + dx * 13, pz = ez + dz * 13, nx = -dz, nz = dx;
+      addVTL(px + nx * 7.2, pz + nz * 7.2, -dx, -dz, grp);
+      ribbonT(markB, [[px + nx * -5, pz + nz * -5], [px + nx * 5, pz + nz * 5]], 0.3, 0.14, wh, 0);                 // ligne d'arrêt
+      for (let k = -4; k <= 4; k += 1.6) ribbonT(markB, [[px + dx * 2.2 + nx * k, pz + dz * 2.2 + nz * k], [px + dx * 5.6 + nx * k, pz + dz * 5.6 + nz * k]], 0.45, 0.14, wh, 0);   // passage piéton
+    }
+    // panneaux stop + lampadaires
+    for (let si = 1; si < VST.length; si++) {
+      const st = VST[si], P = st.pts, a = P[0], b = P[1], tx = (b[0] - a[0]) / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1), tz = (b[1] - a[1]) / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
+      if (si > 3 || st.kind === 'res') { const e = P[P.length - 1], p = P[P.length - 2], l = Math.hypot(e[0] - p[0], e[1] - p[1]) || 1; addStopSign(a[0] + tx * 6 - tz * (st.hw + 1.2), a[1] + tz * 6 + tx * (st.hw + 1.2), tz, -tx); if (st.kind !== 'alley') { ribbonT(markB, [[a[0] + tx * 6 - tz * st.hw, a[1] + tz * 6 + tx * st.hw], [a[0] + tx * 6, a[1] + tz * 6]], 0.3, 0.14, wh, 0); } }
+      if (st.kind === 'alley') continue;
+      const sm = sampleAlong(P, 30); sm.forEach((p, i) => { if (i < 1) return; const sg = i % 2 ? 1 : -1, nx = -p.tz * sg, nz = p.tx * sg; if (streetClear(p.x + nx * (st.hw + 1), p.z + nz * (st.hw + 1), si) < 4) return; withXF(0, 0, 0, T.h - 0.18, () => addLamp(p.x + nx * (st.hw + 1.2), p.z + nz * (st.hw + 1.2), -nx, -nz)); });
+    }
+    VLOTS.forEach(buildVillageLot);
+    for (const L of VLOTS) { if (L.type === 'super') continue; const c = obbCorners(L.cx, L.cz, L.w, L.d, L.a); mapShapes.push({ poly: c, c: L.type === 'shop' || L.type === 'apt' ? '#7c7f88' : '#8a7f70' }); }
+    mapShapes.push({ poly: [[SUPER.x0, SUPER.z0], [SUPER.x1, SUPER.z0], [SUPER.x1, SUPER.z1], [SUPER.x0, SUPER.z1]], c: '#d0483a' });
+    seed = s0;
+  }
+  // ---------- SUPERMARCHÉ « SUPER SOLEIL » (intérieur complet : rayons, produits, caisses, congélateurs) ----------
+  const SMR = { roof: null };
+  function buildSupermarket() {
+    const W = SUPER, y0 = TOWN.h + 0.1, cx = (W.x0 + W.x1) / 2, H = 6.2, roofB = new Batch();
+    const prodCols = [0xe74c3c, 0xf1c40f, 0x3498db, 0x2ecc71, 0xe67e22, 0x9b59b6, 0xf2f2f2, 0xd35400, 0x16a085, 0xfdcb6e, 0xff6b81, 0x6c5ce7];
+    withXF(0, 0, 0, y0, () => {
+      for (let x = W.x0; x < W.x1; x += 4) for (let z = W.z0; z < W.z1; z += 4) plainB.flat(x + 2, 0.02, z + 2, 4, 4, (((x - W.x0) / 4 + (z - W.z0) / 4) | 0) % 2 ? 0xe9e6dc : 0xc9ccd1);
+      const wc = 0xe9e5da, tt = 0.4;
+      // façade nord : soubassement, bandeau vitré ouvert (montants), linteau, entrée
+      for (const [xa, xb] of [[W.x0, cx - 2.2], [cx + 2.2, W.x1]]) {
+        const mx = (xa + xb) / 2, len = xb - xa;
+        plainB.box(mx, 0.55, W.z0, len, 1.1, tt, wc); plainB.box(mx, (3.4 + H) / 2, W.z0, len, H - 3.4, tt, wc); plainB.box(mx, H - 0.5, W.z0 - 0.1, len, 0.9, 0.2, 0xd0483a);
+        for (let x = xa; x <= xb + 0.01; x += 3.6) plainB.box(x, 2.25, W.z0, 0.16, 2.3, 0.2, 0x555a62);
+        addRect(xa, xb, W.z0 - 0.2, W.z0 + 0.2, 1.1);
+      }
+      plainB.box(cx, (3.4 + H) / 2, W.z0, 4.4, H - 3.4, tt, wc);
+      for (const sx of [-2.3, 2.3]) plainB.box(cx + sx, 1.8, W.z0, 0.2, 3.6, 0.3, 0x555a62);
+      // autres murs
+      plainB.box(W.x0, H / 2, (W.z0 + W.z1) / 2, tt, H, W.z1 - W.z0, wc); addRect(W.x0 - 0.2, W.x0 + 0.2, W.z0, W.z1, H);
+      plainB.box(W.x1, H / 2, (W.z0 + W.z1) / 2, tt, H, W.z1 - W.z0, wc); addRect(W.x1 - 0.2, W.x1 + 0.2, W.z0, W.z1, H);
+      plainB.box(cx, H / 2, W.z1, W.x1 - W.x0, H, tt, wc); addRect(W.x0, W.x1, W.z1 - 0.2, W.z1 + 0.2, H);
+      // toit amovible (masqué quand on entre)
+      roofB.box(cx, H + 0.2, (W.z0 + W.z1) / 2, W.x1 - W.x0 + 0.6, 0.4, W.z1 - W.z0 + 0.6, 0xb8b4aa);
+      roofB.box(cx, H + 0.55, W.z0 - 0.2, W.x1 - W.x0 + 0.6, 0.5, 0.3, 0xd0483a);
+      // éclairage plafond
+      for (let x = W.x0 + 4; x < W.x1; x += 6) for (let z = W.z0 + 5; z < W.z1; z += 6) { lampB.box(x, H - 0.1, z, 2.6, 0.08, 0.5, 0xfff6e0); }
+      for (let x = W.x0 + 8; x < W.x1; x += 12) for (let z = W.z0 + 5; z < W.z1; z += 12) glowPts.push([x, y0 + H - 0.5, z, 0]);
+      // rayons : 3 gondoles à produits
+      const rows = [352, 357.5, 363], xs = [W.x0 + 5, W.x1 - 5], names = ['FRUITS & LÉGUMES', 'ÉPICERIE', 'BOISSONS'];
+      rows.forEach((rz, ri) => {
+        const len = xs[1] - xs[0], mx = (xs[0] + xs[1]) / 2;
+        plainB.box(mx, 0.15, rz, len, 0.3, 1.0, 0x3a3d44); plainB.box(mx, 2.15, rz, len, 0.25, 1.0, [0x2f7a4a, 0xc0392b, 0x2e6fd0][ri]);
+        for (let x = xs[0]; x <= xs[1] + 0.01; x += 6) plainB.box(x, 1.1, rz, 0.08, 2.0, 1.0, 0x6a6f76);
+        for (const sd of [-1, 1]) for (let lv = 0; lv < 4; lv++) {
+          const sy = 0.35 + lv * 0.5; plainB.box(mx, sy, rz + sd * 0.27, len, 0.04, 0.46, 0xaab0b8);
+          for (let x = xs[0] + 0.3; x < xs[1] - 0.2; x += 0.42) {
+            const col = prodCols[(dr() * prodCols.length) | 0], hh = 0.18 + dr() * 0.22;
+            if (dr() < 0.2) plainB.cyl(x, sy + 0.02, rz + sd * 0.27, 0.07, 0.07, 0.07, 0.07, hh, 6, col, false);
+            else plainB.box(x, sy + 0.02 + hh / 2, rz + sd * 0.27, 0.16 + dr() * 0.16, hh, 0.2 + dr() * 0.08, col);
+          }
+        }
+        addRect(xs[0], xs[1], rz - 0.55, rz + 0.55, 2.3);
+        addLabel(mx, y0 + 3.4, rz, names[ri], '#ffffff', 14);
+      });
+      // fruits & légumes (cagettes) contre le mur ouest
+      for (let k = 0; k < 6; k++) { const bx = W.x0 + 2.2, bz = W.z0 + 9 + k * 2.2; plainB.box(bx, 0.35, bz, 1.4, 0.7, 1.8, 0x9a7a4a); for (let m = 0; m < 10; m++) plainB.sphere(bx + (dr() - 0.5) * 1.0, 0.78, bz + (dr() - 0.5) * 1.5, 0.1, 0.1, 0.1, [0xd63031, 0xe67e22, 0x2ecc71, 0xf1c40f][k % 4], 5, 4); addRect(bx - 0.8, bx + 0.8, bz - 1, bz + 1, 0.8); }
+      // congélateurs (mur sud)
+      for (let x = W.x0 + 3; x < W.x1 - 6; x += 7) { plainB.box(x + 3, 1.0, W.z1 - 1.0, 6.6, 2.0, 1.4, 0xe8eef2); plainB.box(x + 3, 1.1, W.z1 - 1.72, 6.2, 1.5, 0.05, 0x2a4a60); for (let m = 0; m < 10; m++) plainB.box(x + 0.7 + m * 0.6, 0.9 + (m % 3) * 0.4, W.z1 - 1.68, 0.4, 0.3, 0.06, prodCols[(m * 5 + x) % prodCols.length | 0]); addRect(x, x + 6.6, W.z1 - 1.7, W.z1, 2); }
+      // caisses
+      for (const [ax, bx] of [[W.x0 + 4, W.x0 + 11], [W.x1 - 11, W.x1 - 4]]) {
+        const mx = (ax + bx) / 2;
+        plainB.box(mx, 0.5, 346.1, bx - ax, 1.0, 1.2, 0x8a8f96); plainB.box(mx, 1.03, 346.1, bx - ax, 0.06, 1.25, 0x3a3d44); plainB.box(mx - 1.2, 1.1, 345.7, 3.2, 0.06, 0.55, 0x15161a);
+        plainB.box(mx + 2.5, 1.2, 346.5, 0.55, 0.35, 0.45, 0x2a2d33); plainB.box(mx + 2.5, 1.5, 346.4, 0.4, 0.3, 0.05, 0x7fd4ff);
+        for (let k = 0; k < 4; k++) plainB.box(mx + 1.4 + k * 0.02, 1.15 + k * 0.1, 346.8, 0.5, 0.1, 0.35, 0xd0483a);
+        lampB.box(mx, 3.2, 346.1, 1.2, 0.5, 0.1, 0x7fff9a); addRect(ax, bx, 345.4, 346.8, 1.2);
+      }
+      for (let k = 0; k < 3; k++) { plainB.box(W.x0 + 18 + k * 1.1, 0.5, 343.2, 0.7, 0.9, 1.0, 0x9aa0a8); addRect(W.x0 + 17.6 + k * 1.1, W.x0 + 18.4 + k * 1.1, 342.7, 343.7, 0.9); }
+    });
+    SMR.roof = roofB.mesh(plainMat, true, true); scene.add(SMR.roof);
+    addLabel(cx, y0 + 8.4, W.z0 - 0.6, 'SUPER SOLEIL', '#ffd23f', 24);
+    // parking devant : bitume + places
+    ribbonT(roadB, [[W.x0 - 6, 334.2], [W.x1 + 6, 334.2]], 3.4, 0.1, WHITE, 8);
+  }
   buildOuterWorld();
+  buildIsland(); buildVillage(); buildSupermarket();
 
   // ---------- Terrain, mer, plage, collines ----------
   // Sol insulaire à côte irrégulière : fini le grand carré d'herbe qui coupe la mer.
@@ -1772,12 +2148,13 @@ function startGTAGame() {
     disposables.push(trunkMat, ...pineMats, trunkGeo, ...pineGeo, rockMat, rockGeo, deckMat, railMat);
   }
 
-  for (const k in facade) scene.add(facade[k].b.mesh(facade[k].mat, true, true));
-  scene.add(shopB.mesh(shopMat, true, true)); scene.add(plainB.mesh(plainMat, true, true));
-  scene.add(walkB.mesh(walkMat, false, true)); scene.add(roadB.mesh(roadMat, false, true));
-  scene.add(markB.mesh(markMat, false, true)); scene.add(grassB.mesh(grassMat, false, true));
-  scene.add(lampB.mesh(lampMat, false, false)); scene.add(leafB.mesh(leafMat, true, false));
-  scene.add(canopyB.mesh(canopyMat, true, true));
+  const addTiled = (b, mat, cast, recv) => { if (b.p.length) for (const m of b.tiles(mat, cast, recv, 150)) scene.add(m); };
+  for (const k in facade) addTiled(facade[k].b, facade[k].mat, true, true);
+  addTiled(shopB, shopMat, true, true); addTiled(plainB, plainMat, true, true);
+  addTiled(walkB, walkMat, false, true); addTiled(roadB, roadMat, false, true);
+  addTiled(markB, markMat, false, true); addTiled(grassB, grassMat, false, true);
+  addTiled(lampB, lampMat, false, false); addTiled(leafB, leafMat, true, false);
+  addTiled(canopyB, canopyMat, true, true);
   const glowArr = []; for (const p of glowPts) glowArr.push(p[0], p[1], p[2]);
   const glowGeo = new THREE.BufferGeometry();
   glowGeo.setAttribute('position', new THREE.Float32BufferAttribute(glowArr, 3));
@@ -1789,22 +2166,30 @@ function startGTAGame() {
   function pushCircle(x, z, r) {
     let ox = 0, oz = 0, hit = false;
     for (const q of rectsAt(x, z)) {
-      const px = clamp(x, q.x0, q.x1), pz = clamp(z, q.z0, q.z1);
-      const dx = x - px, dz = z - pz, d2 = dx * dx + dz * dz;
+      let lx = x, lz = z; const A = q.a;
+      if (A) { const ex = x - A.cx, ez = z - A.cz; lx = A.cx + ex * A.c - ez * A.s; lz = A.cz + ex * A.s + ez * A.c; }
+      const px = clamp(lx, q.x0, q.x1), pz = clamp(lz, q.z0, q.z1);
+      const dx = lx - px, dz = lz - pz, d2 = dx * dx + dz * dz;
       if (d2 < r * r) {
-        if (d2 > 1e-6) { const d = Math.sqrt(d2), pen = r - d; ox += dx / d * pen; oz += dz / d * pen; }
+        let qx = 0, qz = 0;
+        if (d2 > 1e-6) { const d = Math.sqrt(d2), pen = r - d; qx = dx / d * pen; qz = dz / d * pen; }
         else {
-          const l = x - q.x0, rr = q.x1 - x, t = z - q.z0, b = q.z1 - z, m = Math.min(l, rr, t, b);
-          if (m === l) ox -= l + r; else if (m === rr) ox += rr + r; else if (m === t) oz -= t + r; else oz += b + r;
+          const l = lx - q.x0, rr = q.x1 - lx, t = lz - q.z0, b = q.z1 - lz, m = Math.min(l, rr, t, b);
+          if (m === l) qx = -(l + r); else if (m === rr) qx = rr + r; else if (m === t) qz = -(t + r); else qz = b + r;
         }
+        if (A) { ox += qx * A.c + qz * A.s; oz += -qx * A.s + qz * A.c; } else { ox += qx; oz += qz; }
         hit = true;
       }
     }
     return hit ? [ox, oz] : null;
   }
+  const _tq = new THREE.Quaternion(), _tUp = new THREE.Vector3(0, 1, 0), _tN = new THREE.Vector3();
   function groundY(x, z) { const b = blockAt(x, z); return b ? 0.18 : mountainHeight(x, z); }
   function camBlocked(x, y, z) {
-    for (const q of rectsAt(x, z)) if (q.h > 3.5 && y < q.h + 0.3 && x > q.x0 - 0.5 && x < q.x1 + 0.5 && z > q.z0 - 0.5 && z < q.z1 + 0.5) return true;
+    for (const q of rectsAt(x, z)) {
+      let lx = x, lz = z; if (q.a) { const ex = x - q.a.cx, ez = z - q.a.cz; lx = q.a.cx + ex * q.a.c - ez * q.a.s; lz = q.a.cz + ex * q.a.s + ez * q.a.c; }
+      if (q.h > 3.5 && y < q.h + 0.3 + (q.a ? q.a.dy : 0) && lx > q.x0 - 0.5 && lx < q.x1 + 0.5 && lz > q.z0 - 0.5 && lz < q.z1 + 0.5) return true;
+    }
     return false;
   }
 
@@ -4123,6 +4508,23 @@ function startGTAGame() {
       S(b.tL, -0.9 + fl * 0.2, 0, 0.1); S(b.tR, -0.7 - fl * 0.2, 0, -0.1); S(b.sL, 0.9, 0, 0); S(b.sR, 0.6, 0, 0);
       S(b.uL, -1.9 + fl * 0.3, 0, 0.5); S(b.uR, -1.7 - fl * 0.3, 0, -0.5); S(b.fL, -0.4, 0, 0); S(b.fR, -0.4, 0, 0);
       S(b.spine, -0.3, 0, 0.1); S(b.head, 0.2, fl * 0.15, 0);
+    } else if (mode === 'handsup') {
+      const tr = Math.sin(h.t * 16) * 0.025;
+      S(b.uL, -2.75 + tr, 0, 0.5); S(b.uR, -2.75 - tr, 0, -0.5); S(b.fL, -0.55, 0, 0); S(b.fR, -0.55, 0, 0);
+      S(b.tL, 0.05, 0, 0.1); S(b.tR, -0.05, 0, -0.1); S(b.sL, 0.2, 0, 0); S(b.sR, 0.2, 0, 0); S(b.ftL, 0, 0, 0); S(b.ftR, 0, 0, 0);
+      S(b.spine, -0.06, 0, tr); S(b.chest, -0.05, 0, 0); S(b.hips, 0, 0, 0); S(b.head, 0.1, Math.sin(h.t * 3) * 0.2, 0);
+      hipY -= 0.05;
+    } else if (mode === 'cower') {
+      const tr = Math.sin(h.t * 18) * 0.03;
+      S(b.tL, -1.45, 0, 0.25); S(b.tR, -1.45, 0, -0.25); S(b.sL, 1.9, 0, 0); S(b.sR, 1.9, 0, 0); S(b.ftL, 0.4, 0, 0); S(b.ftR, 0.4, 0, 0);
+      S(b.uL, -2.3, 0, 0.25); S(b.uR, -2.3, 0, -0.25); S(b.fL, -1.9, 0, 0); S(b.fR, -1.9, 0, 0);
+      S(b.spine, 0.7 + tr, 0, 0); S(b.chest, 0.3, 0, 0); S(b.hips, 0, 0, 0); S(b.head, 0.5, 0, 0);
+      hipY = 0.52;
+    } else if (mode === 'talk') {
+      const g1 = Math.sin(h.t * 2.2), g2 = Math.sin(h.t * 1.5 + 1);
+      S(b.tL, 0.03, 0, 0.04); S(b.tR, 0.0, 0, -0.04); S(b.sL, 0.06, 0, 0); S(b.sR, 0.08, 0, 0); S(b.ftL, 0, 0, 0); S(b.ftR, 0, 0, 0);
+      S(b.uL, -0.7 + g1 * 0.25, 0, 0.18); S(b.uR, -0.9 + g2 * 0.3, 0, -0.2); S(b.fL, -1.2 + g2 * 0.3, 0, 0); S(b.fR, -1.1 + g1 * 0.3, 0, 0);
+      S(b.spine, 0.02, g1 * 0.06, 0); S(b.chest, 0.02, 0, 0); S(b.hips, 0, 0, 0); S(b.head, -0.02 + g2 * 0.05, g1 * 0.15, 0);
     } else {
       const br = Math.sin(h.t * 1.8) * 0.02, st = a.upper === 'aim', ws = st ? 0 : Math.sin(h.t * 0.43 + h.phase);
       S(b.tL, st ? -0.3 : Math.max(0, ws) * 0.035, 0, st ? 0.12 : 0.025 + Math.max(0, ws) * 0.018);
@@ -4564,7 +4966,7 @@ function startGTAGame() {
   disposables.push(cashGeo, hpGeo);
   function addPickup(type, x, z, val, temp) {
     const m = new THREE.Mesh(type === 'cash' ? cashGeo : hpGeo, bmat(type === 'cash' ? 0x3ddc57 : type === 'hp' ? 0xff4d6d : 0x4da3ff));
-    m.position.set(x, 0.8, z); scene.add(m);
+    m.position.set(x, terrainH(x, z) + 0.8, z); scene.add(m);
     pickups.push({ type, m, x, z, val, temp: !!temp, life: temp ? 45 : 0, respawn: 0, on: true, ph: Math.random() * 6 });
   }
   for (let k = 0; k < 26; k++) { const pos = ringPos(BL[rint(0, NX - 1)][rint(0, NZ - 1)], R(0, 1000)); addPickup('cash', pos[0], pos[1], rint(40, 180)); }
@@ -4789,12 +5191,17 @@ function startGTAGame() {
   }
   function castRay(ox, oy, oz, dx, dy, dz, maxT) {
     let best = { t: maxT, type: null, ent: null };
-    if (dy < -1e-4) { const t = (0.15 - oy) / dy; if (t > 0 && t < best.t) best = { t, type: 'ground', ent: null }; }
+    if (dy < -1e-4) { const t = (terrainH(ox, oz) + 0.15 - oy) / dy; if (t > 0 && t < best.t) best = { t, type: 'ground', ent: null }; }
     const seen = new Set();
     for (let s = 0; s <= maxT; s += 15) {
       const arr = rectsAt(ox + dx * s, oz + dz * s);
       if (seen.has(arr)) continue; seen.add(arr);
-      for (const q of arr) { const t = rayBox(ox, oy, oz, dx, dy, dz, q.x0, q.x1, 0, q.h + 0.18, q.z0, q.z1); if (t < best.t) best = { t, type: 'wall', ent: null }; }
+      for (const q of arr) {
+        let t;
+        if (q.a) { const A = q.a, ex = ox - A.cx, ez = oz - A.cz, lox = A.cx + ex * A.c - ez * A.s, loz = A.cz + ex * A.s + ez * A.c, ldx = dx * A.c - dz * A.s, ldz = dx * A.s + dz * A.c; t = rayBox(lox, oy, loz, ldx, dy, ldz, q.x0, q.x1, A.dy, A.dy + q.h + 0.18, q.z0, q.z1); }
+        else t = rayBox(ox, oy, oz, dx, dy, dz, q.x0, q.x1, 0, q.h + 0.18, q.z0, q.z1);
+        if (t < best.t) best = { t, type: 'wall', ent: null };
+      }
     }
     for (const p of peds) { if (p.dead) continue; const ph = pedRay(p, ox, oy, oz, dx, dy, dz); if (ph && ph.t < best.t) best = { t: ph.t, type: 'ped', ent: p, region: ph.region, side: ph.side }; }
     for (const c of cars) { if (c.kind === 'player') continue; const t = raySphere(ox, oy, oz, dx, dy, dz, c.x, 0.9, c.z, 1.9); if (t < best.t) best = { t, type: 'car', ent: c }; }
@@ -5023,6 +5430,7 @@ function startGTAGame() {
   function handleAct() {
     if (state !== 'play') return;
     if (P.mode === 'car') { startExit(); return; }
+    if (questAct()) return;
     if (curMarker) {
       if (curMarker.type === 'heist') startHeist(curMarker);
       else if (curMarker.type === 'shop') openShop();
@@ -5192,6 +5600,7 @@ function startGTAGame() {
       }
       c.lastSpeed = c.speed; c.lastAng = c.ang;
       c.g.position.set(c.x, mountainHeight(c.x, c.z), c.z); c.g.rotation.set(c.pitch, c.ang, c.roll);
+      if (mountainHeight(c.x, c.z) !== 0) { const nn = terrainN(c.x, c.z); _tq.setFromUnitVectors(_tUp, _tN.set(nn[0], nn[1], nn[2])); c.g.quaternion.premultiply(_tq); }
       if (c.importedWheels && c.importedWheels.length) {
         const roll = c.speed * dt / Math.max(0.22, c.st.wr);
         for (const wheel of c.importedWheels) {
@@ -5525,7 +5934,7 @@ function startGTAGame() {
         continue;
       }
       if (k.temp) { k.life -= dt; if (k.life <= 0) { k.on = false; k.m.visible = false; continue; } }
-      k.m.rotation.y += dt * 2; k.m.position.y = 0.8 + Math.sin(now * 3 + k.ph) * 0.12;
+      k.m.rotation.y += dt * 2; k.m.position.y = terrainH(k.x, k.z) + 0.8 + Math.sin(now * 3 + k.ph) * 0.12;
       if (state !== 'play') continue;
       if (Math.hypot(P.x - k.x, P.z - k.z) < (P.mode === 'car' ? 3 : 1.8)) {
         if (k.type === 'cash') { gainMoney(k.val); snd(900, 0.06, 'sine'); }
@@ -5591,6 +6000,7 @@ function startGTAGame() {
   .g-bar i{display:block;height:100%;width:100%}
   .g-bar.hp i{background:#e53935}.g-bar.ar i{background:#4da3ff}
   .g-speed{position:absolute;right:14px;bottom:10px;font-weight:900;font-size:28px}
+  .g-quest{position:absolute;left:50%;top:14px;transform:translateX(-50%);background:rgba(0,0,0,.58);color:#fff;padding:8px 18px;border-radius:10px;font:700 15px system-ui,sans-serif;text-align:center;white-space:pre-line;max-width:70%;border:1px solid rgba(255,210,63,.6);display:none;pointer-events:none}
   .g-lockhint{position:absolute;left:50%;bottom:16%;transform:translateX(-50%);padding:8px 14px;background:rgba(0,0,0,.6);color:#fff;border-radius:8px;font:600 14px system-ui,sans-serif;display:none;pointer-events:none;white-space:nowrap}
   .g-cross::after{content:'';position:absolute;left:50%;top:50%;width:3px;height:3px;margin:-1.5px 0 0 -1.5px;border-radius:50%;background:#fff}
   .g-cross{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border:2px solid #fff;border-radius:50%;opacity:.8;display:none}
@@ -5631,7 +6041,7 @@ function startGTAGame() {
     '<div class="g-money">$<span class="v-money">0</span></div><div class="g-toasts"></div>' +
     '<div class="g-top"><div class="g-stars"></div><div class="g-weapon"></div></div>' +
     '<div class="g-bars"><div class="g-bar hp"><i></i></div><div class="g-bar ar"><i></i></div></div>' +
-    '<div class="g-speed"></div><div class="g-cross"></div><div class="g-prompt"></div><div class="g-lockhint">🖱️ Clique ou appuie sur une touche pour capturer la souris (tourner sans cliquer)</div>' +
+    '<div class="g-speed"></div><div class="g-cross"></div><div class="g-prompt"></div><div class="g-quest"></div><div class="g-lockhint">🖱️ Clique ou appuie sur une touche pour capturer la souris (tourner sans cliquer)</div>' +
     '<div class="g-prog"><span></span><i></i></div><div class="g-big"></div>' +
     '<button class="g-fs" title="Plein écran">⛶</button><div class="g-shop"></div>' +
     '<div class="g-start"><h2>ARBEST CITY</h2><p>Ville ouverte : vole des voitures, braque la banque et les magasins, fuis la police. Gagne un maximum d\'argent !</p>' +
@@ -5639,7 +6049,7 @@ function startGTAGame() {
   container.appendChild(hud);
   const q = s => hud.querySelector(s);
   toastsEl = q('.g-toasts'); shopEl = q('.g-shop'); bigEl = q('.g-big');
-  const H = { money: q('.v-money'), stars: q('.g-stars'), weapon: q('.g-weapon'), hp: q('.g-bar.hp i'), ar: q('.g-bar.ar i'), speed: q('.g-speed'), cross: q('.g-cross'), lock: q('.g-lockhint'), prompt: q('.g-prompt'), prog: q('.g-prog'), progI: q('.g-prog i'), progT: q('.g-prog span'), start: q('.g-start'), map: q('.g-map') };
+  const H = { money: q('.v-money'), stars: q('.g-stars'), weapon: q('.g-weapon'), hp: q('.g-bar.hp i'), ar: q('.g-bar.ar i'), speed: q('.g-speed'), cross: q('.g-cross'), lock: q('.g-lockhint'), quest: q('.g-quest'), prompt: q('.g-prompt'), prog: q('.g-prog'), progI: q('.g-prog i'), progT: q('.g-prog span'), start: q('.g-start'), map: q('.g-map') };
   const mctx = H.map.getContext('2d');
   const scoreEl = document.getElementById('current-score');
   const hc = {};
@@ -5659,6 +6069,7 @@ function startGTAGame() {
       if (m.poly) { g.beginPath(); m.poly.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]))); g.closePath(); g.fill(); }
       else if (m.line) { g.lineWidth = m.w; g.lineJoin = 'round'; g.beginPath(); m.line.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]))); if (m.closed) g.closePath(); g.stroke(); }
       else if (m.rect) g.fillRect(m.rect[0], m.rect[1], m.rect[2], m.rect[3]);
+      else if (m.fn) m.fn(g);
     }
     g.fillStyle = '#8d939c';
     for (let i = 0; i <= NX; i++) { g.fillStyle = RW[i] >= 36 ? '#b9a27a' : '#8d939c'; g.fillRect(XS[i] - RW[i] / 2, -HALF - RW[0] / 2, RW[i], 2 * HALF + RW[0]); }
@@ -5698,12 +6109,14 @@ function startGTAGame() {
     const inCar = P.mode === 'car' && P.car;
     setT(H.speed, 'spd', inCar ? Math.round(Math.abs(P.car.speed) * 3.6) + ' km/h' : '');
     setD(H.cross, 'cross', (!inCar && !w.melee && state === 'play' && started && !cine) ? 'block' : 'none');
+    setT(H.quest, 'quest', questBanner()); setD(H.quest, 'questd', quest ? 'block' : 'none');
     setD(H.lock, 'lock', (started && !paused && !menuOpen && !isTouch && !locked && state === 'play') ? 'block' : 'none');
     H.cross.style.borderColor = hitT > 0 ? '#ff4d4d' : '#fff'; H.cross.style.transform = 'scale(' + (hitT > 0 ? 1.5 : (aimHold || aimT > 0) ? 0.8 : 1) + ')';
     // invite contextuelle
     let pr = '';
     if (state === 'play' && !cine) {
-      if (inCar) pr = Math.abs(P.car.speed) < 9 ? 'E : Descendre' : '';
+      if (qPrompt && !inCar) pr = qPrompt;
+      else if (inCar) pr = Math.abs(P.car.speed) < 9 ? 'E : Descendre' : '';
       else if (curMarker) {
         const m = curMarker;
         if (m.type === 'heist') pr = m.cool > 0 ? 'Déjà braqué récemment' : (P.weapon === 'fist' ? 'Sors une arme (2-4) puis E : braquer ' + m.name : 'E : Braquer — ' + m.name);
@@ -5716,6 +6129,7 @@ function startGTAGame() {
     // jauge (braquage / arrestation)
     let pv = -1, pl = '';
     if (heist) { pv = heist.t / heist.dur; pl = 'BRAQUAGE…'; }
+    else if (quest && quest.prog >= 0) { pv = quest.prog; pl = quest.progLabel || ''; }
     else if (P.arrest > 0.2) { pv = P.arrest / 2.8; pl = 'ARRESTATION !'; }
     setD(H.prog, 'progd', pv >= 0 ? 'block' : 'none');
     if (pv >= 0) { H.progI.style.width = Math.min(100, pv * 100) + '%'; setT(H.progT, 'progt', pl); }
@@ -5880,6 +6294,257 @@ function startGTAGame() {
     bind('.g-wpn', () => { pressed.wpn = true; });
   }
 
+
+  // ============================================================
+  //  QUÊTES : donneurs, acteurs animés, 8 missions
+  // ============================================================
+  const QDONE = (() => { try { return JSON.parse(localStorage.getItem('gta_quests') || '{}'); } catch (e) { return {}; } })();
+  let quest = null, qPrompt = '', qInited = false, qBeacon = null;
+  const qGiverObjs = [], QDEF = {}, QCRATES = [], VILLAGERS = [];
+  const GIVERS = [
+    { id: 'braquage', x: -1124, z: 292, name: 'Vinnie', outfit: { shirt: 0x1b1b1b, pants: 0x222222, top: 'jacket', jacket: true, long: true } },
+    { id: 'livraison', x: -1010, z: 316, name: 'Luigi', outfit: { shirt: 0xd94a3a, pants: 0xe8e8e8, top: 'tee', long: false } },
+    { id: 'course', x: 0, z: 0, name: 'Rico', outfit: { shirt: 0x111111, pants: 0x1d3b8a, top: 'jacket', jacket: true, long: true } },
+    { id: 'taxi', x: -1048, z: 340, name: 'Max', outfit: { shirt: 0xf1c40f, pants: 0x222222, top: 'tee', long: false } },
+    { id: 'voleur', x: -1046, z: 318, name: 'Mme Colette', outfit: { shirt: 0x8e44ad, pants: 0x444444, female: true, top: 'tee', long: false, hs: 'long' } },
+    { id: 'voiture', x: -958, z: 376, name: 'Dante', outfit: { shirt: 0x2c3e50, pants: 0x1a1a1a, top: 'long', long: true } },
+    { id: 'caisses', x: -1000, z: 348, name: 'Ranger Paul', outfit: { shirt: 0x2f7a4a, pants: 0x5a4a30, top: 'long', long: true } },
+    { id: 'chaud', x: -1052, z: 442, name: 'Tony', outfit: { shirt: 0xc0392b, pants: 0x222222, top: 'hoodie', long: true } }
+  ];
+  const qDist = (x, z) => Math.hypot(P.x - x, P.z - z);
+  const qSave = () => { try { localStorage.setItem('gta_quests', JSON.stringify(QDONE)); } catch (e) {} };
+  function inLot(x, z, m) { for (const L of VLOTS) { const dx = x - L.cx, dz = z - L.cz, c = Math.cos(L.a), s = Math.sin(L.a), lx = dx * c - dz * s, lz = dx * s + dz * c; if (Math.abs(lx) < L.w / 2 + m && Math.abs(lz) < L.d / 2 + m) return true; } return false; }
+  function freeSpot(x, z) { for (let r = 0; r <= 24; r += 3) for (let k = 0; k < 8; k++) { const a = k / 8 * TAU, px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r; if (!inLot(px, pz, 1.5) && streetClear(px, pz, -1) > 0.8) return [px, pz]; } return [x, z]; }
+  // acteurs scriptés (piétons en état « cine » : animations, tirs et morts gérés par le moteur)
+  function spawnActor(over, x, z, yaw, gun, proc) {
+    const p = makePed('ped', buildHuman(Object.assign(makeOutfit(), over || {}), !!gun));
+    if (proc) p.photoModelFailed = true;   // reste sur le modèle animé par code (mains en l'air, accroupi…)
+    p.state = 'cine'; p.x = x; p.z = z; p.y = p.y2 = terrainH(x, z) + 0.1; p.yaw = yaw || 0; p.cine = { mode: 'idle' }; p.script = true; p.hp = 60;
+    p.g.position.set(x, p.y2, z); p.g.rotation.y = p.yaw; return p;
+  }
+  function dropActor(p) { if (!p) return; p.recycle = true; p.g.visible = false; }
+  function actorWalk(p, tx, tz, spd, dt) {
+    const dx = tx - p.x, dz = tz - p.z, d = Math.hypot(dx, dz);
+    if (d < 0.45) { p.cine = { mode: 'idle' }; return true; }
+    p.yaw = Math.atan2(dx, dz); p.x += dx / d * spd * dt; p.z += dz / d * spd * dt;
+    const pc = pushCircle(p.x, p.z, 0.4); if (pc) { p.x += pc[0]; p.z += pc[1]; }
+    p.y = p.y2 = terrainH(p.x, p.z) + 0.1; p.cine = { mode: spd > 3.2 ? 'run' : 'walk', speed: spd }; return false;
+  }
+  const faceP = p => { p.yaw = Math.atan2(P.x - p.x, P.z - p.z); };
+  function qSet(text, tgt) { quest.text = text; quest.tgt = tgt || null; }
+  function qEnd() { if (quest && quest.def.cleanup) quest.def.cleanup(quest); quest = null; }
+  function qFail(msg) { toast(msg, '#ff5555'); snd(180, 0.4, 'sawtooth'); qEnd(); }
+  function qDone(reward, msg) {
+    const q = quest, r = Math.floor(reward * (QDONE[q.id] ? 0.5 : 1));
+    gainMoney(r); toast(msg + '  +$' + r, '#7CFF7C'); snd(880, 0.3, 'sine'); QDONE[q.id] = (QDONE[q.id] || 0) + 1; qSave(); qEnd();
+  }
+  function startQuest(id) {
+    const def = QDEF[id]; if (!def || quest) return;
+    quest = { id, def, text: '', tgt: null, s: 0, act: null, prog: -1 };
+    toast('QUÊTE : ' + def.title, '#ffd23f'); setTimeout(() => { if (quest && quest.id === id) toast(def.intro, '#ffffff'); }, 1200);
+    def.begin(quest);
+  }
+  function questAct() {
+    if (state !== 'play' || P.mode !== 'foot') return false;
+    if (quest) { if (quest.act && qDist(quest.act.x, quest.act.z) < quest.act.r && quest.def.onAct) { quest.def.onAct(quest); return true; } return false; }
+    for (const g of GIVERS) if (qDist(g.x, g.z) < 3.4) { startQuest(g.id); return true; }
+    return false;
+  }
+  function questBanner() {
+    if (!quest) return '';
+    let t = '★ ' + quest.def.title + '\n' + quest.text;
+    if (quest.timer !== undefined) { const s = Math.max(0, quest.timer); t += '\n⏱ ' + Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); }
+    return t;
+  }
+  function qInit() {
+    qInited = true;
+    const lp = LOOPPTS ? LOOPPTS[150] : [-586, 0]; GIVERS[2].x = lp[0] + 9; GIVERS[2].z = lp[1] + 3;
+    const dia = new THREE.OctahedronGeometry(0.38), dmat = new THREE.MeshBasicMaterial({ color: lin(0xffd23f) }), rg = new THREE.RingGeometry(1.1, 1.5, 28), rmat = new THREE.MeshBasicMaterial({ color: lin(0xffd23f), transparent: true, opacity: 0.8, side: THREE.DoubleSide });
+    disposables.push(dia, dmat, rg, rmat);
+    for (const g of GIVERS) {
+      if (g.id !== 'course') { const sp = freeSpot(g.x, g.z); g.x = sp[0]; g.z = sp[1]; }
+      g.actor = spawnActor(g.outfit, g.x, g.z, Math.atan2(-g.x, -g.z), false); g.actor.cine = { mode: 'talk' };
+      const m = new THREE.Mesh(dia, dmat), r = new THREE.Mesh(rg, rmat), y = terrainH(g.x, g.z); m.position.set(g.x, y + 2.9, g.z); r.rotation.x = -Math.PI / 2; r.position.set(g.x, y + 0.35, g.z); scene.add(m); scene.add(r);
+      addLabel(g.x, y + 3.6, g.z, g.name, '#ffd23f', 12); qGiverObjs.push({ g, m, r });
+    }
+    const bg = new THREE.RingGeometry(2.6, 3.2, 36), bm = new THREE.MeshBasicMaterial({ color: lin(0x39d0ff), transparent: true, opacity: 0.85, side: THREE.DoubleSide }), cg = new THREE.CylinderGeometry(2.6, 2.6, 22, 20, 1, true), cm = new THREE.MeshBasicMaterial({ color: lin(0x39d0ff), transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false });
+    qBeacon = { ring: new THREE.Mesh(bg, bm), beam: new THREE.Mesh(cg, cm) }; qBeacon.ring.rotation.x = -Math.PI / 2; qBeacon.ring.visible = qBeacon.beam.visible = false; scene.add(qBeacon.ring); scene.add(qBeacon.beam); disposables.push(bg, bm, cg, cm);
+    // villageois qui se promènent sur les trottoirs + voitures garées devant les maisons
+    for (let i = 0; i < 14; i++) {
+      const st = VST[i % VST.length], P2 = st.pts, k = 1 + ((Math.random() * (P2.length - 3)) | 0), a = spawnActor({}, P2[k][0], P2[k][1], 0, false);
+      a.st = st; a.k = k; a.dir = Math.random() < 0.5 ? 1 : -1; a.off = (Math.random() < 0.5 ? 1 : -1) * (st.hw + 1.8); a.speed2 = 1.0 + Math.random() * 0.5; VILLAGERS.push(a);
+    }
+    const homes = VLOTS.filter(l => l.type === 'house' || l.type === 'villa' || l.type === 'shop');
+    for (let i = 0; i < 18 && homes.length; i++) {
+      const L = homes.splice((Math.random() * homes.length) | 0, 1)[0], fx = Math.sin(L.a) * L.fz, fz = Math.cos(L.a) * L.fz, tx = Math.cos(L.a), tz = -Math.sin(L.a), off = L.d / 2 + (L.type === 'shop' ? 4.5 : 3.2);
+      makeCar(['sedan', 'hatch', 'suv', 'sedan', 'van'][(Math.random() * 5) | 0], L.cx + fx * off + tx * L.w * 0.25, L.cz + fz * off + tz * L.w * 0.25, Math.atan2(-tz, tx), 'parked');
+    }
+    mapShapes.push({ fn: g => {
+      if (!quest) { g.fillStyle = '#ffd23f'; for (const o of qGiverObjs) { g.beginPath(); g.arc(o.g.x, o.g.z, 9, 0, TAU); g.fill(); } }
+      else if (quest.tgt) { g.fillStyle = '#39d0ff'; g.beginPath(); g.arc(quest.tgt.x, quest.tgt.z, 14, 0, TAU); g.fill(); g.strokeStyle = '#ffffff'; g.lineWidth = 3; g.stroke(); }
+    } });
+  }
+  function updateQuests(dt) {
+    if (!qInited) qInit();
+    qPrompt = '';
+    if (SMR.roof) SMR.roof.visible = !(P.mode === 'foot' && P.x > SUPER.x0 - 2 && P.x < SUPER.x1 + 2 && P.z > SUPER.z0 - 2 && P.z < SUPER.z1 + 2);
+    for (const o of qGiverObjs) { o.m.visible = o.r.visible = !quest; o.m.rotation.y += dt * 2; o.m.position.y = terrainH(o.g.x, o.g.z) + 2.9 + Math.sin(now * 3) * 0.15; faceNearP(o.g.actor); if (!quest && state === 'play' && P.mode === 'foot' && qDist(o.g.x, o.g.z) < 3.4) qPrompt = 'E : Parler à ' + o.g.name + ' — ' + QDEF[o.g.id].title; }
+    if (Math.hypot(P.x - TOWN.x, P.z - TOWN.z) < 420) for (const a of VILLAGERS) {
+      if (a.dead || a.state !== 'cine') continue;
+      const P2 = a.st.pts, A = P2[a.k], B = P2[Math.min(P2.length - 1, a.k + 1)], tx = B[0] - A[0], tz = B[1] - A[1], l = Math.hypot(tx, tz) || 1;
+      if (actorWalk(a, A[0] - tz / l * a.off, A[1] + tx / l * a.off, a.speed2, dt)) { a.k += a.dir; if (a.k < 1 || a.k >= P2.length - 2) { a.dir = -a.dir; a.k = clamp(a.k, 1, P2.length - 3); } }
+    }
+    if (!quest) { qBeacon.ring.visible = qBeacon.beam.visible = false; return; }
+    if (state !== 'play') { qFail('Quête échouée'); return; }
+    if (quest.timer !== undefined) { quest.timer -= dt; if (quest.timer <= 0) { qFail('Temps écoulé !'); return; } }
+    quest.def.tick(quest, dt);
+    if (!quest) { qBeacon.ring.visible = qBeacon.beam.visible = false; return; }
+    if (quest.act && P.mode === 'foot' && qDist(quest.act.x, quest.act.z) < quest.act.r) qPrompt = quest.act.label;
+    if (quest.tgt) { const t = quest.tgt, y = terrainH(t.x, t.z), sc = (t.r || 4) / 3.2; qBeacon.ring.visible = qBeacon.beam.visible = true; qBeacon.ring.position.set(t.x, y + 0.45, t.z); qBeacon.ring.scale.set(sc, sc, 1); qBeacon.beam.position.set(t.x, y + 11, t.z); qBeacon.beam.scale.set(sc, 1, sc); qBeacon.ring.material.opacity = 0.6 + Math.sin(now * 5) * 0.25; }
+    else qBeacon.ring.visible = qBeacon.beam.visible = false;
+  }
+  function faceNearP(a) { if (!a || a.dead) return; if (Math.hypot(P.x - a.x, P.z - a.z) < 9) { const want = Math.atan2(P.x - a.x, P.z - a.z); let d = want - a.yaw; while (d > Math.PI) d -= TAU; while (d < -Math.PI) d += TAU; a.yaw += d * 0.08; } }
+
+  // ---------- 1. BRAQUAGE DU SUPERMARCHÉ ----------
+  const SM_REG = { x: -1146.5, z: 346.1 }, SM_DOOR = { x: -1132, z: 336 }, CASHIER_POS = { x: -1146.5, z: 347.7 };
+  QDEF.braquage = {
+    title: 'BRAQUAGE AU SUPER SOLEIL', intro: 'Un caissier, trois clients, une caisse pleine. Entre arme au poing, fais-le ouvrir… et disparais.',
+    begin(q) { q.actors = []; q.s = P.weapon === 'fist' ? 0 : 1; this.sync(q); },
+    sync(q) { if (q.s === 0) qSet('Équipe une arme (touches 2 à 5)'); else if (q.s === 1) qSet('Rends-toi au Super Soleil', { x: SM_DOOR.x, z: SM_DOOR.z - 2, r: 7 }); },
+    spawn(q) {
+      const A = (o, x, z, yaw) => { const a = spawnActor(o, x, z, yaw, false, true); q.actors.push(a); return a; };
+      q.cashier = A({ shirt: 0x2f7a4a, pants: 0x222831, top: 'tee', long: false, hs: 'short' }, CASHIER_POS.x, CASHIER_POS.z, Math.PI); q.cashier.cine = { mode: 'talk' };
+      q.clerk = A({ shirt: 0xd0483a, pants: 0x222831, top: 'tee', long: false, female: true, hs: 'long' }, -1130, 359.5, 0);
+      q.cust = [A({}, -1140, 350, 1), A({}, -1126, 356, 2), A({}, -1118, 361, 4)];
+      q.wps = [[[-1140, 350], [-1124, 350], [-1124, 355]], [[-1126, 356], [-1144, 360], [-1130, 355]], [[-1118, 361], [-1140, 366], [-1148, 358]]];
+      q.wi = [0, 0, 0]; q.wait = [0, 0, 0];
+    },
+    tick(q, dt) {
+      if (q.s === 0 && P.weapon !== 'fist') { q.s = 1; this.sync(q); }
+      if (q.s === 1 && P.mode === 'foot' && qDist(SM_DOOR.x, SM_DOOR.z) < 10) { this.spawn(q); q.s = 2; qSet('Menace le caissier : arme en main, vise-le (clic droit)', { x: CASHIER_POS.x, z: CASHIER_POS.z - 1, r: 3 }); }
+      if (q.s >= 2 && q.s <= 5 && q.cust && q.s < 3) {   // clients qui flânent dans les rayons
+        q.cust.forEach((a, i) => { if (a.dead) return; q.wait[i] -= dt; if (q.wait[i] > 0) return; const w = q.wps[i][q.wi[i] % 3]; if (actorWalk(a, w[0], w[1], 1.3, dt)) { q.wi[i]++; q.wait[i] = 2 + Math.random() * 3; } });
+        if (q.clerk && !q.clerk.dead) q.clerk.cine = { mode: 'talk' };
+      }
+      if (q.s === 2) {
+        const c = q.cashier, armed = P.weapon !== 'fist' && (aimHold || firing);
+        if (P.mode === 'foot' && ((qDist(c.x, c.z) < 13 && armed) || c.dead || qDist(c.x, c.z) < 3.5 && P.weapon !== 'fist' && P.recoil > 0.3)) {
+          q.s = 3; if (!c.dead) { c.cine = { mode: 'handsup' }; faceP(c); }
+          q.cust.forEach((a, i) => { if (a.dead) return; if (i === 0) { q.runner = a; } else { a.cine = { mode: 'cower' }; faceP(a); } });
+          if (q.clerk && !q.clerk.dead) { q.clerk.cine = { mode: 'cower' }; faceP(q.clerk); }
+          toast('« TOUS À TERRE ! »', '#ff5555'); snd(260, 0.5, 'square'); addHeat(30);
+          q.act = { x: SM_REG.x, z: SM_REG.z, r: 3, label: 'E : Vider la caisse' }; qSet('Vide la caisse (E) !', { x: SM_REG.x, z: SM_REG.z - 1.6, r: 2.5 });
+        }
+      }
+      if (q.runner && !q.runner.dead && q.runner.alive !== false) { const r = q.runner; if (!actorWalk(r, SM_DOOR.x, SM_DOOR.z - 6, 5.8, dt) && qDist(r.x, r.z) < 60) r.cine = { mode: 'run', speed: 5.8 }; else if (r.z < SM_DOOR.z - 4) { dropActor(r); q.runner = null; } }
+      if (q.s === 3 && P.weapon === 'fist') { qSet('Remets ton arme en main… pour impressionner la caisse (touche 2-5)'); }
+      if (q.s === 4) {
+        const c = q.cashier; if (c && !c.dead) { c.cine = { mode: 'handsup' }; faceP(c); }
+        if (qDist(SM_REG.x, SM_REG.z) > 4.2) { q.s = 3; q.prog = -1; q.act = { x: SM_REG.x, z: SM_REG.z, r: 3, label: 'E : Vider la caisse' }; qSet('Reste près de la caisse !', { x: SM_REG.x, z: SM_REG.z - 1.6, r: 2.5 }); }
+        else {
+          q.pt += dt; q.prog = q.pt / 4.5; q.progLabel = 'VIDER LA CAISSE…';
+          if (q.pt >= 4.5) {
+            const gain = rint(2200, 3800); gainMoney(gain); toast('+$' + gain + ' — FUIS ! L\'alarme est déclenchée', '#7CFF7C'); addHeat(85); snd(520, 0.5, 'square');
+            q.prog = -1; q.s = 5; qSet('Fuis jusqu\'à la planque (la cabane dans la forêt)', { x: -800, z: 40, r: 9 });
+          }
+        }
+      }
+      if (q.s === 5 && qDist(-800, 40) < 9) qDone(1200, 'BRAQUAGE RÉUSSI');
+    },
+    onAct(q) { if (q.s === 3) { q.s = 4; q.pt = 0; q.act = null; } },
+    cleanup(q) { (q.actors || []).forEach(dropActor); }
+  };
+
+  // ---------- 2. LIVRAISON DE PIZZAS ----------
+  QDEF.livraison = {
+    title: 'PIZZA EXPRESS', intro: 'Trois pizzas chaudes à livrer dans le village avant qu\'elles refroidissent. Sers-toi de tes jambes… ou d\'une voiture.',
+    begin(q) {
+      const hs = VLOTS.filter(l => l.type === 'house' || l.type === 'villa'); q.dest = [];
+      while (q.dest.length < 3 && hs.length) { const l = hs.splice((Math.random() * hs.length) | 0, 1)[0], fx = Math.sin(l.a) * l.fz, fz = Math.cos(l.a) * l.fz; q.dest.push({ x: l.cx + fx * (l.d / 2 + 3.6), z: l.cz + fz * (l.d / 2 + 3.6) }); }
+      q.n = 0; q.timer = 300; this.sync(q);
+    },
+    sync(q) { qSet('Livre la pizza ' + (q.n + 1) + '/3', Object.assign({ r: 4 }, q.dest[q.n])); },
+    tick(q) { const d = q.dest[q.n]; if (qDist(d.x, d.z) < 4.2) { q.n++; gainMoney(350); toast('Pizza livrée !  +$350', '#7CFF7C'); snd(700, 0.15, 'sine'); if (q.n >= 3) qDone(900, 'LIVRAISONS TERMINÉES'); else { q.timer += 25; this.sync(q); } } }
+  };
+
+  // ---------- 3. COURSE DE LA CORNICHE ----------
+  QDEF.course = {
+    title: 'COURSE DE LA CORNICHE', intro: 'Dix points de contrôle sur la route sinueuse de la corniche. Chaque point te rend du temps. Pied au plancher !',
+    begin(q) { const N = LOOPPTS.length; q.cps = []; for (let j = 1; j <= 10; j++) q.cps.push(LOOPPTS[(150 + 14 * j) % N]); q.k = 0; q.timer = 50; this.sync(q); },
+    sync(q) { if (P.mode !== 'car') qSet('Prends une voiture !'); else qSet('Point de contrôle ' + (q.k + 1) + '/10', { x: q.cps[q.k][0], z: q.cps[q.k][1], r: 14 }); },
+    tick(q) {
+      this.sync(q); if (P.mode !== 'car') return;
+      const c = q.cps[q.k]; if (qDist(c[0], c[1]) < 15) { q.k++; q.timer += 13; snd(900, 0.12, 'sine'); toast('Point ' + q.k + '/10  +13 s', '#7CFF7C'); if (q.k >= 10) qDone(2800, 'COURSE TERMINÉE'); }
+    }
+  };
+
+  // ---------- 4. TAXI ----------
+  QDEF.taxi = {
+    title: 'COURSE DE TAXI', intro: 'Un client attend au sud du village : il veut aller au phare, dans l\'angle nord-est de l\'île. Conduis sans l\'abîmer !',
+    begin(q) { q.pick = { x: -984, z: 460 }; q.dest = { x: 770, z: -764 }; q.client = spawnActor({ shirt: 0x8e44ad, pants: 0x333333, top: 'jacket', jacket: true, long: true }, q.pick.x + 4, q.pick.z, Math.PI / 2); q.client.cine = { mode: 'talk' }; q.timer = 480; q.s = 0; },
+    tick(q) {
+      if (q.s === 0) { if (P.mode !== 'car') qSet('Prends une voiture'); else { q.s = 1; } }
+      if (q.s === 1) { qSet('Va chercher le client', Object.assign({ r: 9 }, q.pick)); if (P.mode === 'car' && Math.hypot(P.car.x - q.client.x, P.car.z - q.client.z) < 10 && Math.abs(P.car.speed) < 6) { q.client.g.visible = false; q.hp0 = P.car.hp; q.s = 2; toast('« Au phare, et vite ! »', '#ffffff'); } }
+      if (q.s === 2) {
+        qSet(P.mode === 'car' ? 'Dépose le client au phare' : 'Retourne dans ta voiture !', Object.assign({ r: 12 }, q.dest));
+        if (P.mode === 'car' && P.car.hp < q.hp0 - 35 && !q.cried) { q.cried = true; toast('« Doucement, vous allez me tuer ! »', '#ffd23f'); }
+        if (P.mode === 'car' && Math.hypot(P.car.x - q.dest.x, P.car.z - q.dest.z) < 12) qDone(1800 + Math.max(0, Math.floor(P.car.hp)) * 6, 'CLIENT DÉPOSÉ');
+      }
+    },
+    cleanup(q) { dropActor(q.client); }
+  };
+
+  // ---------- 5. LE VOLEUR DE SAC ----------
+  QDEF.voleur = {
+    title: 'AU VOLEUR !', intro: 'Un voleur vient d\'arracher le sac de Mme Colette ! Rattrape-le avant qu\'il ne quitte le village : plaque-le (E) ou abats-le.',
+    begin(q) { q.path = VST[3].pts; q.pi = 1; q.thief = spawnActor({ shirt: 0x2b2b2b, pants: 0x14141a, top: 'hoodie', long: true, hs: 'buzz' }, q.path[0][0], q.path[0][1], 0, false, true); q.timer = 110; qSet('Rattrape le voleur !'); },
+    tick(q, dt) {
+      const t = q.thief;
+      if (t.dead) { qDone(1400, 'VOLEUR NEUTRALISÉ'); return; }
+      const near = Math.hypot(P.x - t.x, P.z - t.z), sp = near < 18 ? 6.6 : 3.4, w = q.path[Math.min(q.pi, q.path.length - 1)];
+      if (actorWalk(t, w[0], w[1], sp, dt)) q.pi += 3;
+      if (q.pi >= q.path.length - 1) { qFail('Le voleur s\'est échappé…'); return; }
+      t.cine = Object.assign({}, t.cine, { mode: sp > 3.2 ? 'run' : 'walk', speed: sp });
+      qSet('Rattrape le voleur !  (' + Math.floor(near) + ' m)', { x: t.x, z: t.z, r: 3 }); q.act = { x: t.x, z: t.z, r: 2.4, label: 'E : Plaquer le voleur' };
+    },
+    onAct(q) { q.thief.cine = { mode: 'handsup' }; qDone(1700, 'SAC RÉCUPÉRÉ'); },
+    cleanup(q) { dropActor(q.thief); }
+  };
+
+  // ---------- 6. VOL DE VOITURE SUR COMMANDE ----------
+  QDEF.voiture = {
+    title: 'VOITURE SUR COMMANDE', intro: 'Dante veut une Sport garée près du lac, au nord. Vole-la sans la casser et ramène-la à la station-service du village.',
+    begin(q) { q.car = makeCar('sport', -62, -762, 0.5, 'parked'); q.s = 0; qSet('Va voler la Sport garée près du lac nord', { x: -62, z: -762, r: 10 }); q.dx = GIVERS[5].x; q.dz = GIVERS[5].z; },
+    tick(q) {
+      if (cars.indexOf(q.car) < 0 || q.car.hp <= 0) { qFail('La voiture est détruite…'); return; }
+      if (q.s === 0 && P.mode === 'car' && P.car === q.car) { q.s = 1; addHeat(30); toast('ALARME ! La police est prévenue', '#ff5555'); snd(420, 0.5, 'square'); }
+      if (q.s === 1) { qSet(P.car === q.car ? 'Ramène la Sport à Dante (station-service)' : 'Remonte dans la Sport !', { x: q.dx, z: q.dz, r: 12 }); if (P.mode === 'car' && P.car === q.car && Math.hypot(q.car.x - q.dx, q.car.z - q.dz) < 12) qDone(2600 + Math.floor(q.car.hp) * 10, 'COMMANDE LIVRÉE'); }
+    }
+  };
+
+  // ---------- 7. CAISSES PERDUES (tour des biomes) ----------
+  QDEF.caisses = {
+    title: 'CAISSES PERDUES', intro: 'Six caisses de matériel ont été perdues aux quatre coins de l\'île : montagne, forêt, lac, plage, port et grande roue. Retrouve-les toutes.',
+    begin(q) {
+      q.pts = [[-650, -642], [-1180, -120], [-122, -728], [-90, coastRadius(Math.PI / 2) - 178], [745, -300], [790, 98]];
+      q.got = q.pts.map(() => false); q.meshes = q.pts.map(p => { const y = terrainH(p[0], p[1]), g = new THREE.Group(), box = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1, 1.1), new THREE.MeshStandardMaterial({ color: 0x9a7a4a })), band = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.2, 1.12), new THREE.MeshBasicMaterial({ color: 0xffd23f })); g.add(box); g.add(band); g.position.set(p[0], y + 0.6, p[1]); scene.add(g); return g; });
+    },
+    tick(q) {
+      let best = -1, bd = 1e9; q.pts.forEach((p, i) => { if (q.got[i]) return; const d = qDist(p[0], p[1]); if (d < bd) { bd = d; best = i; } });
+      const n = q.got.filter(Boolean).length; qSet('Caisses retrouvées : ' + n + '/6  (la plus proche : ' + Math.floor(bd) + ' m)', { x: q.pts[best][0], z: q.pts[best][1], r: 5 });
+      if (bd < 3.2) { q.got[best] = true; q.meshes[best].visible = false; snd(800, 0.15, 'sine'); toast('Caisse ' + (n + 1) + '/6 récupérée', '#7CFF7C'); if (n + 1 >= 6) qDone(3600, 'TOUTES LES CAISSES RETROUVÉES'); }
+    },
+    cleanup(q) { (q.meshes || []).forEach(m => scene.remove(m)); }
+  };
+
+  // ---------- 8. COUP DE CHAUD (survivre à la police) ----------
+  QDEF.chaud = {
+    title: 'COUP DE CHAUD', intro: 'Tony a mis la police sur le dos de toute l\'île. Reste en vie 90 secondes… ou sème-les.',
+    begin(q) { addHeat(170); q.t = 90; qSet('Survis ! (ou sème la police)'); },
+    tick(q, dt) { q.t -= dt; q.text = 'Survis encore ' + Math.ceil(q.t) + ' s  —  ★' + stars; if (q.t <= 0 || (stars === 0 && q.t < 80)) qDone(2200, 'TU L\'AS SEMÉE'); }
+  };
+  if (typeof window !== 'undefined' && window.__GTA_DEBUG) window.__gta = { updateHud, drawMap, coastRadius, mountainHeight, scene, renderer, QDEF, startQuest, getQuest: () => quest, P, VLOTS, VST, peds, cars, step, terrainH, setHeat: v => { heat = v; stars = starsOf(v); }, GIVERS, SM_REG, SMR };
+
   // ============================================================
   //  BOUCLE PRINCIPALE
   // ============================================================
@@ -5894,7 +6559,7 @@ function startGTAGame() {
     if (P.mode === 'car' && P.car) { P.x = P.car.x; P.z = P.car.z; P.yaw = P.car.ang; }
     updatePeds(dt);
     updateMarkers(dt);
-    updateHeist(dt);
+    updateHeist(dt); updateVTL(dt); updateQuests(dt);
     updatePickups(dt);
     updateWanted(dt);
     updateParticles(dt);

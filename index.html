@@ -1,185 +1,487 @@
 <!DOCTYPE html>
 <html lang="fr">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <!-- Trois partagé uniquement avec le générateur d'avatars phototexturés. -->
-  <script type="importmap">
-    {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js","three/":"https://cdn.jsdelivr.net/npm/three@0.186.1/"}}
-  </script>
-  
-  <title>Arbest</title>
-  <meta name="description" content="Arbest — You are the best. Plateforme d'arcade interactive et de jeux rétro-futuristes en HTML5/JS.">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Arbest — Jeux gratuits dans ton navigateur</title>
+    <meta name="description" content="Arbest — Plateforme d'arcade interactive et de jeux rétro-futuristes en HTML5/JS. Gratuit, sans installation.">
 
-  <!-- Favicon standard pour navigateur (PNG / ICO) -->
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png">
-    <link rel="icon" type="image/png" sizes="16x16" href="/favicon.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="favicon.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="favicon.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="favicon.png">
+    <link rel="shortcut icon" href="favicon.png" type="image/png">
 
-    <!-- Favicon pour les raccourcis sur iPhone / iPad -->
-    <link rel="apple-touch-icon" sizes="180x180" href="/favicon.png">
+    <!-- Moteur de jeu (mise en page de base des vues, canvas, overlays) -->
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="hub-plus.css?v=2">
 
-    <!-- Raccourci classique / Rétrocompatibilité -->
-    <link rel="shortcut icon" href="/favicon.png" type="image/x-icon">
-  
-  <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="hub-plus.css?v=2">
-  <link rel="stylesheet" href="theme.css?v=2">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700;900&family=Figtree:wght@500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet">
-  <script>
-    // Essaie les formats de logo un par un (png, webp, svg, jpg)
-    function logoFallback(img) {
-      var list = (img.dataset.srcs || '').split('|');
-      var next = (parseInt(img.dataset.i, 10) || 0) + 1;
-      if (next < list.length) { img.dataset.i = next; img.src = list[next]; }
-      else { img.onerror = null; img.remove(); }
-    }
-  </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@300;500;700;900&family=Figtree:wght@400;500;600;700;800&family=Press+Start+2P&display=swap" rel="stylesheet">
+
+    <script>
+        // Essaie les formats de logo un par un (png, webp, svg, jpg)
+        function logoFallback(img) {
+            var list = (img.dataset.srcs || '').split('|');
+            var next = (parseInt(img.dataset.i, 10) || 0) + 1;
+            if (next < list.length) { img.dataset.i = next; img.src = list[next]; }
+            else { img.onerror = null; img.remove(); }
+        }
+    </script>
+
+    <link rel="stylesheet" href="css/home.css">
 </head>
 <body class="crt">
-  <!-- Arrière-plan animé Néon Cyber Grid avec le halo suivant la souris -->
-  <div class="cyber-bg">
-    <div class="grid-line"></div>
-    <div class="glow-orb orb-1"></div>
-    <div class="glow-orb orb-2"></div>
-    <div class="glow-orb cursor-orb" id="cursor-glow"></div>
-  </div>
 
-  <div id="glitch-cubes-loader"></div>
-  <div class="scanline-overlay"></div>
-
-  <!-- EN-TÊTE GLASSMORPHISME -->
-  <header class="glass-header">
-    <a class="logo" href="#" onclick="if (typeof closeGame === 'function') closeGame(); window.scrollTo(0, 0); return false;" aria-label="Arbest Arcade - accueil">
-      <!-- LOGO : mets ton image dans images/logo.png (ou .webp / .svg / .jpg) -->
-      <img class="logo-img" src="images/logo.png" data-srcs="images/logo.png|images/logo.webp|images/logo.svg|images/logo.jpg" data-i="0" alt="Arbest Arcade" onload="this.parentElement.classList.add('has-logo')" onerror="logoFallback(this)">
-      <!-- Affiché seulement si aucune image de logo n'est trouvée -->
-      <span class="logo-fallback">
-        <span class="logo-icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-            <polygon points="6 11 10 11 10 7 14 7 14 11 18 11 18 15 14 15 14 19 10 19 10 15 6 15 6 11" />
-            <circle cx="12" cy="13" r="1.5" />
-          </svg>
-        </span>
-        <span class="logo-text">ARBEST<span class="highlight">ARCADE</span></span>
-      </span>
-    </a>
-
-    <div class="header-right">
-      <button onclick="window.location.href='https://docs.google.com'" class="btn-stealth" title="Redirection d'urgence (Shift+Echap)">
-        <span class="btn-icon"></span> DOCS
-      </button>
-
-      <!-- Bouton Son Corrigé -->
-      <button id="sound-toggle" class="btn-neon sm">
-        <span id="sound-icon"></span> Son activé
-      </button>
-
-      <div class="stat-badge">
-        <span class="badge-label">Score total</span>
-        <span id="total-score" class="badge-value">0</span>
-      </div>
+    <div class="cyber-bg" aria-hidden="true">
+        <div class="grid-line"></div>
+        <div class="glow-orb orb-1"></div>
+        <div class="glow-orb orb-2"></div>
+        <div class="glow-orb cursor-orb" id="cursor-glow"></div>
     </div>
-  </header>
+    <div class="scanline-overlay" aria-hidden="true"></div>
 
-  <main>
-    <section id="hub-view" class="view active">
-      <div class="hero">
-        <div class="stage" id="stage" aria-hidden="true"><div class="scene" id="scene"></div></div>
-        <h1 class="hero-title">Des jeux gratuits,<br>direct dans ton navigateur.</h1>
-        <p class="lede">Choisis un jeu, bats ton record, reviens demain pour le défi du jour.</p>
+    <!-- BARRE DE NAVIGATION -->
+    <header class="glass-header">
+        <a class="logo" href="index.html" onclick="if (typeof closeGame === 'function') closeGame(); window.scrollTo(0, 0);" aria-label="Arbest Arcade - accueil">
+            <img class="logo-img" src="images/logo.png" data-srcs="images/logo.png|images/logo.webp|images/logo.svg|images/logo.jpg" data-i="0" alt="Arbest Arcade" onload="this.parentElement.classList.add('has-logo')" onerror="logoFallback(this)">
+            <span class="logo-fallback">
+                <span class="logo-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="6 11 10 11 10 7 14 7 14 11 18 11 18 15 14 15 14 19 10 19 10 15 6 15 6 11" /><circle cx="12" cy="13" r="1.5" /></svg>
+                </span>
+                <span class="logo-text">ARBEST<span class="highlight">.</span></span>
+            </span>
+        </a>
 
-        <div class="hero-stats">
-          <div class="hero-stat"><strong data-stat="games" data-count="0">0</strong><span>JEUX</span></div>
-          <div class="hero-stat"><strong data-stat="cats" data-count="0">0</strong><span>CATÉGORIES</span></div>
-          <div class="hero-stat"><strong data-count="100" data-suffix="%">0%</strong><span>GRATUIT</span></div>
-        </div>
+        <nav class="nav-links" aria-label="Navigation principale">
+            <a href="#hub-dash">Jeu du jour</a>
+            <a href="#game-grid">Tous les jeux</a>
+        </nav>
 
-        <div class="hub-controls">
-          <div class="search-box">
-            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-            </svg>
-            <input type="text" id="game-search" placeholder="Rechercher un jeu..." oninput="filterGames()">
-          </div>
-
-          <button id="random-game" class="btn-neon random-btn" type="button">Surprends-moi</button>
-
-          <div class="category-filters">
-            <button class="filter-btn active" data-cat="all" onclick="setFilter('all', this)">TOUS</button>
-            <button class="filter-btn" data-cat="3d" onclick="setFilter('3d', this)">3D / NEXT-GEN</button>
-            <button class="filter-btn" data-cat="action" onclick="setFilter('action', this)">ACTION</button>
-            <button class="filter-btn" data-cat="arcade" onclick="setFilter('arcade', this)">ARCADE</button>
-            <button class="filter-btn" data-cat="retro" onclick="setFilter('retro', this)">RETRO</button>
-            <button class="filter-btn" data-cat="reflexion" onclick="setFilter('reflexion', this)">RÉFLEXION</button>
-            <button class="filter-btn" data-cat="record" onclick="setFilter('record', this)">RECORD</button>
-            <button class="filter-btn" data-cat="horror" onclick="setFilter('horror', this)">HORREUR</button>
-            <button class="filter-btn" data-cat="simulation" onclick="setFilter('simulation', this)">SIMULATION</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="game-grid" id="game-grid"></div>
-    </section>
-
-    <section id="game-view" class="view">
-      <div class="game-header-bar">
-        <button onclick="closeGame()" class="btn-neon sm btn-back">
-          Retour
-        </button>
-        <div class="game-title-container">
-          <h2 id="game-title">TITRE DU JEU</h2>
-          <span id="game-badge-current" class="current-badge">MODE 2D</span>
-        </div>
-        <div class="stat-badge main-score">
-          <span class="badge-label">SCORE</span>
-          <span id="current-score" class="badge-value">0</span>
-        </div>
-      </div>
-
-      <div class="canvas-container">
-        <canvas id="game-canvas" width="600" height="400"></canvas>
-        <div id="memory-board" class="memory-board hidden"></div>
-
-        <div id="game-overlay" class="overlay hidden">
-          <div class="overlay-card">
-            <div class="glitch-icon"></div>
-            <h2 id="overlay-title">SYSTEM FAILURE</h2>
-            <div class="final-score-box">
-              <span>SCORE FINAL</span>
-              <strong id="final-score">0</strong>
+        <div class="header-right">
+            <a class="btn-neon sm hdr-pill" href="https://docs.google.com" target="_blank" rel="noopener" title="Ouvrir Google Docs"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285f4" d="M6 2h8l6 6v14H6z"/><path fill="#a1c2fa" d="M14 2l6 6h-6z"/><path fill="#fff" d="M9 12h8v1.5H9zm0 3h8v1.5H9zm0 3h5v1.5H9z"/></svg>Google Docs</a>
+            <button id="sound-toggle" class="btn-neon sm"><span id="sound-icon"></span> Son</button>
+            <div class="stat-badge">
+                <span class="badge-label">Score total</span>
+                <span id="total-score" class="badge-value">0</span>
             </div>
-            <button id="btn-restart" class="btn-neon lg">RÉESSAYER</button>
-          </div>
+            <a class="btn-neon sm hdr-pill" href="classement.html"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3h12v5a6 6 0 0 1-12 0V3zM3 4h3v3a3 3 0 0 1-3-3zM21 4h-3v3a3 3 0 0 0 3-3zM10 14h4v3h2v3H8v-3h2z"/></svg>Classement</a>
+            <button id="profile-btn" class="btn-neon sm hdr-pill" type="button" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg><span id="profile-label">Profil</span></button>
+            <!-- arbest-account.js ajoute ici ses boutons (masqués, utilisés pour la connexion) -->
         </div>
-      </div>
+    </header>
 
-      <div class="controls-card">
-        <div class="controls-icon"></div>
-        <div class="controls-hint" id="controls-hint">
-          Utiliser le clavier / souris pour interagir
+    <main>
+        <!-- ========== VUE ACCUEIL ========== -->
+        <section id="hub-view" class="view active">
+            <div class="hero">
+                <span class="hero-badge-x"><i></i>PLATEFORME EN LIGNE</span>
+                <h1 class="hero-title">DES JEUX GRATUITS.<br><span class="gradient-x">ZÉRO INSTALLATION.</span></h1>
+                <p class="lede">Choisis un jeu, bats ton record, reviens demain pour le défi du jour.</p>
+
+                <div class="hero-stats">
+                    <div class="hero-stat"><strong id="stat-games">0</strong><span>Jeux</span></div>
+                    <div class="hero-stat"><strong id="stat-cats">0</strong><span>Catégories</span></div>
+                    <div class="hero-stat"><strong>100%</strong><span>Gratuit</span></div>
+                </div>
+
+                <div class="hub-controls">
+                    <div class="search-row">
+                        <div class="search-box">
+                            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                <circle cx="11" cy="11" r="8"></circle>
+                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                            </svg>
+                            <input type="text" id="game-search" placeholder="Rechercher un jeu…" oninput="filterGames()" aria-label="Rechercher un jeu">
+                        </div>
+                        <button id="random-game" class="random-btn" type="button">Surprends-moi</button>
+                    </div>
+
+                    <div class="category-filters">
+                        <button class="filter-btn active" data-cat="all" onclick="setFilter('all', this)">TOUS</button>
+                        <button class="filter-btn" data-cat="3d" onclick="setFilter('3d', this)">3D / NEXT-GEN</button>
+                        <button class="filter-btn" data-cat="action" onclick="setFilter('action', this)">ACTION</button>
+                        <button class="filter-btn" data-cat="arcade" onclick="setFilter('arcade', this)">ARCADE</button>
+                        <button class="filter-btn" data-cat="retro" onclick="setFilter('retro', this)">RETRO</button>
+                        <button class="filter-btn" data-cat="reflexion" onclick="setFilter('reflexion', this)">RÉFLEXION</button>
+                        <button class="filter-btn" data-cat="record" onclick="setFilter('record', this)">RECORD</button>
+                        <button class="filter-btn" data-cat="horror" onclick="setFilter('horror', this)">HORREUR</button>
+                        <button class="filter-btn" data-cat="simulation" onclick="setFilter('simulation', this)">SIMULATION</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tableau de bord (défi du jour, niveau, reprendre) rempli par hub-plus.js -->
+            <div class="showcase" style="margin-top:3rem;">
+                <div>
+                    <div class="sc-head">
+                        <span class="sc-tag">JEU DU JOUR</span>
+                        <h2>Le défi d'aujourd'hui</h2>
+                        <p>Le même jeu pour tout le monde, renouvelé chaque jour. Bats ton record.</p>
+                    </div>
+                </div>
+            </div>
+            <div id="hub-dash"></div>
+
+            <div class="showcase" id="showcase">
+                <div class="sc-block" id="sc-month">
+                    <div class="sc-head">
+                        <span class="sc-tag gold">CE MOIS-CI</span>
+                        <h2>Jeux du mois</h2>
+                        <p>Une sélection qui change chaque mois. Découvre ce que tu n'as pas encore essayé.</p>
+                    </div>
+                    <div class="sc-row" id="row-month"></div>
+                </div>
+
+                <div class="sc-block" id="sc-new">
+                    <div class="sc-head">
+                        <span class="sc-tag pink">NOUVEAUTÉS</span>
+                        <h2>Fraîchement ajoutés</h2>
+                        <p>Les derniers jeux arrivés sur la plateforme.</p>
+                    </div>
+                    <div class="sc-row" id="row-new"></div>
+                </div>
+
+                <div class="sc-block" id="sc-played">
+                    <div class="sc-head">
+                        <span class="sc-tag purple">LES PLUS JOUÉS</span>
+                        <h2>Les favoris de la communauté</h2>
+                        <p>Les jeux que tout le monde lance le plus souvent.</p>
+                    </div>
+                    <div class="sc-row" id="row-played"></div>
+                </div>
+
+                <div class="sc-block" id="sc-best">
+                    <div class="sc-head">
+                        <span class="sc-tag">MEILLEURS SCORES</span>
+                        <h2>Tes meilleurs records</h2>
+                        <p>Les jeux où tu as déjà marqué le plus de points.</p>
+                    </div>
+                    <div class="sc-row" id="row-best"></div>
+                </div>
+            </div>
+
+            <div class="showcase" style="margin-top:3.6rem;">
+                <div class="sc-head">
+                    <span class="sc-tag">TOUS LES JEUX</span>
+                    <h2>Catalogue complet</h2>
+                    <p>Recherche, filtre et trie pour trouver ton jeu.</p>
+                </div>
+            </div>
+
+            <div class="game-grid" id="game-grid"></div>
+        </section>
+
+        <!-- ========== VUE JEU ========== -->
+        <section id="game-view" class="view">
+            <div class="game-header-bar">
+                <button onclick="closeGame()" class="btn-neon sm btn-back">← Retour</button>
+                <div class="game-title-container">
+                    <h2 id="game-title">TITRE DU JEU</h2>
+                    <span id="game-badge-current" class="current-badge">MODE 2D</span>
+                </div>
+                <div class="stat-badge main-score">
+                    <span class="badge-label">Score</span>
+                    <span id="current-score" class="badge-value">0</span>
+                </div>
+            </div>
+
+            <div class="canvas-container">
+                <canvas id="game-canvas" width="600" height="400"></canvas>
+                <div id="memory-board" class="memory-board hidden"></div>
+
+                <div id="game-overlay" class="overlay hidden">
+                    <div class="overlay-card">
+                        <h2 id="overlay-title">PARTIE TERMINÉE</h2>
+                        <div class="final-score-box">
+                            <span>SCORE FINAL</span>
+                            <strong id="final-score">0</strong>
+                        </div>
+                        <button id="btn-restart" class="btn-neon lg">RÉESSAYER</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="controls-card">
+                <div class="controls-hint" id="controls-hint">Utilise le clavier ou la souris pour jouer</div>
+            </div>
+        </section>
+    </main>
+
+    <!-- FENÊTRE PROFIL -->
+    <div class="pf-overlay" id="pf-overlay" role="dialog" aria-modal="true" aria-labelledby="pf-title" aria-hidden="true">
+        <div class="pf-card" id="pf-card">
+            <button class="pf-close" id="pf-close" type="button" aria-label="Fermer">✕</button>
+            <div id="pf-body"></div>
         </div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="site-footer">
-    <div class="footer-container">
-      <p>&copy; 2026 Arbest Arcade — Plateforme Haute Performance.</p>
-      <nav class="footer-links">
-        <a href="mentions-legales.html">Mentions légales</a>
-        <span class="separator">•</span>
-        <a href="mentions-legales.html#confidentialite">Confidentialité</a>
-      </nav>
     </div>
-  </footer>
 
-  <script src="mobile.js"></script>
-  <script src="js/main.js?v=29"></script>
-  <script src="js/hub-plus.js?v=2"></script>
-  <script src="js/theme3d.js?v=1"></script>
-  <script src="js/effects.js"></script>
+    <footer class="site-footer">
+        <div class="footer-container">
+            <p>&copy; 2026 Arbest Arcade — Plateforme Haute Performance.</p>
+            <nav class="footer-links">
+                <a href="mentions-legales.html">Mentions légales</a>
+                <span class="separator">•</span>
+                <a href="mentions-legales.html#confidentialite">Confidentialité</a>
+            </nav>
+        </div>
+    </footer>
+
+    <!-- Moteur de jeu et fonctionnalités -->
+    <script src="mobile.js"></script>
+    <script src="js/main.js?v=29"></script>
+    <script src="js/arbest-account.js?v=3"></script>
+    <script src="js/hub-plus.js?v=2"></script>
+
+    <script>
+        /* Compteurs de la vitrine : calculés à partir du registre des jeux */
+        (function () {
+            var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            function count(node, to) {
+                if (!node) return;
+                if (reduce) { node.textContent = to; return; }
+                var t0 = null, ms = 1100;
+                (function tick(t) {
+                    if (!t0) t0 = t;
+                    var k = Math.min((t - t0) / ms, 1);
+                    node.textContent = Math.round(to * (1 - Math.pow(1 - k, 3)));
+                    if (k < 1) requestAnimationFrame(tick);
+                })(performance.now());
+            }
+            function init() {
+                if (typeof GAMES_REGISTRY === 'undefined') return;
+                var games = Object.keys(GAMES_REGISTRY).filter(function (k) { return !GAMES_REGISTRY[k].disabled; });
+                var cats = {};
+                games.forEach(function (k) { if (GAMES_REGISTRY[k].category) cats[GAMES_REGISTRY[k].category] = 1; });
+                count(document.getElementById('stat-games'), games.length);
+                count(document.getElementById('stat-cats'), Object.keys(cats).length);
+            }
+            window.addEventListener('load', function () { setTimeout(init, 0); });
+        })();
+    </script>
+
+    <script>
+        /* Sections de mise en avant, calculées à partir du registre et des stats locales */
+        (function () {
+            var MONTH_COUNT = 6;
+
+            function hueOf(id) { var x = 0; for (var i = 0; i < id.length; i++) x = (x * 31 + id.charCodeAt(i)) % 360; return x; }
+            function esc(s) { return (typeof escapeHTML === 'function') ? escapeHTML(String(s == null ? '' : s)) : String(s == null ? '' : s); }
+            function playable() {
+                return Object.keys(GAMES_REGISTRY).filter(function (k) { return !GAMES_REGISTRY[k].disabled; });
+            }
+            function plays() { try { return JSON.parse(localStorage.getItem('arbest_plays')) || {}; } catch (e) { return {}; } }
+            function bests() {
+                var out = {};
+                Object.keys(GAMES_REGISTRY).forEach(function (id) {
+                    var v = parseInt(localStorage.getItem('hs_' + id), 10) || 0;
+                    if (v > 0) out[id] = v;
+                });
+                return out;
+            }
+
+            // Mélange déterministe : la même sélection pendant tout le mois, une autre le mois suivant
+            function monthlyPick(ids, n) {
+                var d = new Date();
+                var seed = d.getFullYear() * 12 + d.getMonth() + 1;
+                var list = ids.slice().sort();
+                for (var i = list.length - 1; i > 0; i--) {
+                    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+                    var j = seed % (i + 1);
+                    var t = list[i]; list[i] = list[j]; list[j] = t;
+                }
+                return list.slice(0, n);
+            }
+
+            function card(id, opts) {
+                var g = GAMES_REGISTRY[id];
+                var dis = !!g.disabled;
+                var hs = parseInt(localStorage.getItem('hs_' + id), 10) || 0;
+                var srcs = (typeof thumbCandidates === 'function') ? thumbCandidates(id, g) : [];
+                var cat = (typeof CATEGORY_LABELS !== 'undefined' && CATEGORY_LABELS[g.category]) || String(g.category || '').toUpperCase();
+                var hue = hueOf(id);
+                var img = srcs.length
+                    ? '<img src="' + srcs[0] + '" data-srcs="' + srcs.join('|') + '" data-i="0" alt="" loading="lazy" decoding="async" onerror="thumbFallback(this)">'
+                    : '';
+                var rank = opts && opts.rank ? '<span class="mini-rank">' + String(opts.rank).padStart(2, '0') + '</span>' : '';
+                var foot = opts && opts.stat != null
+                    ? '<span class="mini-score">' + esc(opts.stat) + '</span>'
+                    : '<span class="hs-tag">BEST ' + hs + '</span>';
+                return '<article class="mini-card' + (dis ? ' disabled' : '') + '"' +
+                    (dis ? '' : ' onclick="openGame(\'' + id + '\')"') +
+                    ' style="--glow:hsl(' + hue + ',90%,60%);--i:' + (opts && opts.i || 0) + '">' +
+                    '<div class="mini-thumb" style="--glow:hsl(' + hue + ',90%,60%)">' + img + '<div class="mini-shade"></div>' +
+                    '<span class="mini-tag">' + esc(cat) + '</span>' + rank + '</div>' +
+                    '<div class="mini-body"><h3>' + esc(g.title) + '</h3><p>' + esc(g.desc || '') + '</p>' +
+                    '<div class="mini-foot">' + foot + (dis ? '<span class="mini-score">EN DEV</span>' : '<span class="mini-play">▶ JOUER</span>') + '</div></div>' +
+                    '</article>';
+            }
+
+            function fill(rowId, html, emptyMsg) {
+                var row = document.getElementById(rowId);
+                if (!row) return;
+                row.innerHTML = html || ('<div class="sc-empty">' + emptyMsg + '</div>');
+            }
+
+            function render() {
+                if (typeof GAMES_REGISTRY === 'undefined') return;
+                var ids = playable();
+
+                // Jeux du mois
+                var pick = monthlyPick(ids, MONTH_COUNT);
+                fill('row-month', pick.map(function (id, i) { return card(id, { i: i }); }).join(''), 'Aucun jeu disponible pour le moment.');
+
+                // Nouveautés
+                var fresh = Object.keys(GAMES_REGISTRY).filter(function (k) { return GAMES_REGISTRY[k].isNew && !GAMES_REGISTRY[k].disabled; });
+                fill('row-new', fresh.slice(0, MONTH_COUNT).map(function (id, i) { return card(id, { i: i }); }).join(''),
+                    'Pas encore de nouveauté. Reviens bientôt !');
+
+                // Les plus joués (compteurs locaux de hub-plus)
+                var p = plays();
+                var most = ids.filter(function (k) { return (p[k] || 0) > 0; })
+                    .sort(function (a, b) { return (p[b] || 0) - (p[a] || 0); }).slice(0, MONTH_COUNT);
+                fill('row-played', most.map(function (id, i) { return card(id, { i: i, rank: i + 1, stat: (p[id] || 0) + ' PARTIES' }); }).join(''),
+                    'Lance un jeu pour voir apparaître les plus joués.');
+
+                // Meilleurs scores (records locaux)
+                var b = bests();
+                var top = Object.keys(b).filter(function (k) { return GAMES_REGISTRY[k] && !GAMES_REGISTRY[k].disabled; })
+                    .sort(function (x, y) { return b[y] - b[x]; }).slice(0, MONTH_COUNT);
+                fill('row-best', top.map(function (id, i) { return card(id, { i: i, rank: i + 1, stat: b[id] + ' PTS' }); }).join(''),
+                    'Joue pour enregistrer tes premiers records.');
+            }
+
+            window.addEventListener('load', function () { setTimeout(render, 0); });
+        })();
+    </script>
+
+    <script>
+        /* Profil : pseudo, points, rang, parties et records, depuis le compte et les stats locales */
+        (function () {
+            var SB_URL = 'https://mhggkzpimxhatcgsrogc.supabase.co';
+            var SB_KEY = 'sb_publishable_L8MBq2_Khg9m944Oo7_MDA_BMqvF_1x';
+            var overlay = document.getElementById('pf-overlay');
+            var body = document.getElementById('pf-body');
+            var btn = document.getElementById('profile-btn');
+            var label = document.getElementById('profile-label');
+
+            function ls(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+            function esc(s) { return (typeof escapeHTML === 'function') ? escapeHTML(String(s == null ? '' : s)) : String(s == null ? '' : s); }
+            function fmt(n) { return Number(n || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' '); }
+            function avatarBg(name) {
+                var h = 0; for (var i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+                return 'background:linear-gradient(135deg,hsl(' + h + ',72%,56%),hsl(' + ((h + 55) % 360) + ',72%,32%))';
+            }
+            function gameTitle(id) {
+                return (typeof GAMES_REGISTRY !== 'undefined' && GAMES_REGISTRY[id]) ? GAMES_REGISTRY[id].title : id;
+            }
+
+            function localStats() {
+                var plays = {}; try { plays = JSON.parse(ls('arbest_plays')) || {}; } catch (e) {}
+                var tried = Object.keys(plays).length, total = 0;
+                Object.keys(plays).forEach(function (k) { total += plays[k] || 0; });
+                var bests = [];
+                if (typeof GAMES_REGISTRY !== 'undefined') {
+                    Object.keys(GAMES_REGISTRY).forEach(function (id) {
+                        var v = parseInt(ls('hs_' + id), 10) || 0;
+                        if (v > 0) bests.push({ id: id, pts: v });
+                    });
+                }
+                bests.sort(function (a, b) { return b.pts - a.pts; });
+                return { tried: tried, total: total, bests: bests };
+            }
+
+            function fetchRank(pseudo) {
+                return fetch(SB_URL + '/rest/v1/rpc/top_players', {
+                    method: 'POST', headers: { apikey: SB_KEY, 'Content-Type': 'application/json' }, body: '{}'
+                }).then(function (r) { return r.json(); }).then(function (rows) {
+                    var idx = -1;
+                    for (var i = 0; i < rows.length; i++) if (rows[i].pseudo.toLowerCase() === pseudo.toLowerCase()) { idx = i; break; }
+                    return idx >= 0 ? { rank: idx + 1, points: rows[idx].points } : { rank: null };
+                }).catch(function () { return { rank: undefined }; });
+            }
+
+            function render() {
+                var pseudo = ls('arbest_pseudo');
+                var points = parseInt(ls('arbest_points'), 10) || 0;
+                var st = localStats();
+
+                if (!pseudo) {
+                    body.innerHTML =
+                        '<div class="pf-head"><div class="pf-avatar" style="background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 2px rgba(255,255,255,.2)">?</div>' +
+                        '<div><div class="pf-name">Pas encore connecté</div><div class="pf-sub">Connecte-toi pour garder tes points et ton classement.</div></div></div>' +
+                        '<div class="pf-grid"><div class="pf-stat"><span>Parties</span><strong>' + fmt(st.total) + '</strong></div>' +
+                        '<div class="pf-stat"><span>Jeux testés</span><strong>' + st.tried + '</strong></div>' +
+                        '<div class="pf-stat gold"><span>Records</span><strong>' + st.bests.length + '</strong></div></div>' +
+                        '<div class="pf-actions"><button class="btn-primary-x" id="pf-login" type="button">Se connecter</button>' +
+                        '<a class="btn-neon" href="classement.html" style="text-decoration:none;text-align:center">Voir le classement</a></div>';
+                    var lg = document.getElementById('pf-login');
+                    lg.onclick = function () { close(); var a = document.getElementById('acc-btn'); if (a) a.click(); };
+                    return;
+                }
+
+                body.innerHTML =
+                    '<div class="pf-head"><div class="pf-avatar" style="' + avatarBg(pseudo) + '">' + esc(pseudo.charAt(0).toUpperCase()) + '</div>' +
+                    '<div style="min-width:0"><div class="pf-name">' + esc(pseudo) + '</div><div class="pf-sub" id="pf-rank">Classement en cours…</div></div></div>' +
+                    '<div class="pf-grid">' +
+                    '<div class="pf-stat gold"><span>Points</span><strong>' + fmt(points) + '</strong></div>' +
+                    '<div class="pf-stat cyan"><span>Rang</span><strong id="pf-rank-val">—</strong></div>' +
+                    '<div class="pf-stat"><span>Parties</span><strong>' + fmt(st.total) + '</strong></div></div>' +
+                    '<div class="pf-section-title">MEILLEURS RECORDS</div>' +
+                    '<div class="pf-list">' +
+                    (st.bests.length ? st.bests.slice(0, 6).map(function (b) {
+                        return '<div class="pf-row" data-game="' + esc(b.id) + '"><b>' + esc(gameTitle(b.id)) + '</b><em>' + fmt(b.pts) + ' PTS</em></div>';
+                    }).join('') : '<div class="pf-empty">Joue à un jeu pour enregistrer tes premiers records.</div>') +
+                    '</div>' +
+                    '<div class="pf-actions"><a class="btn-primary-x" href="classement.html" style="text-decoration:none">Voir le classement</a>' +
+                    '<button class="btn-neon pf-danger" id="pf-logout" type="button">Se déconnecter</button></div>';
+
+                body.querySelectorAll('.pf-row').forEach(function (row) {
+                    row.onclick = function () { close(); if (typeof openGame === 'function') openGame(row.dataset.game); };
+                });
+                document.getElementById('pf-logout').onclick = function () {
+                    if (window.ArbestAccount) window.ArbestAccount.logout();
+                    render(); refreshLabel();
+                };
+                fetchRank(pseudo).then(function (res) {
+                    var rv = document.getElementById('pf-rank-val'), rs = document.getElementById('pf-rank');
+                    if (!rv) return;
+                    if (res.rank) { rv.textContent = '#' + res.rank; rs.textContent = 'Top ' + res.rank + ' du classement'; }
+                    else if (res.rank === null) { rv.textContent = 'Hors top'; rs.textContent = 'Pas encore dans le top 100'; }
+                    else { rv.textContent = '—'; rs.textContent = 'Classement indisponible'; }
+                });
+            }
+
+            function open() {
+                render();
+                overlay.classList.add('open');
+                overlay.setAttribute('aria-hidden', 'false');
+                setTimeout(function () { var c = document.getElementById('pf-close'); if (c) c.focus(); }, 50);
+            }
+            function close() {
+                overlay.classList.remove('open');
+                overlay.setAttribute('aria-hidden', 'true');
+            }
+
+            // Le libellé suit l'état de connexion (arbest-account.js met à jour #acc-btn)
+            function refreshLabel() {
+                var pseudo = ls('arbest_pseudo');
+                label.textContent = pseudo ? pseudo : 'Connexion';
+            }
+            // #acc-btn est créé par arbest-account.js à la fin du chargement : on s'y accroche une fois prêt
+            function watchAccount() {
+                var src = document.getElementById('acc-btn');
+                if (src && window.MutationObserver) new MutationObserver(refreshLabel).observe(src, { childList: true, characterData: true, subtree: true });
+                refreshLabel();
+            }
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchAccount);
+            else watchAccount();
+
+            btn.addEventListener('click', open);
+            document.getElementById('pf-close').addEventListener('click', close);
+            overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });
+            document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && overlay.classList.contains('open')) close(); });
+        })();
+    </script>
 </body>
 </html>
