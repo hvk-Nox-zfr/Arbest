@@ -483,5 +483,24 @@
             document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && overlay.classList.contains('open')) close(); });
         })();
     </script>
+    <script>
+(function () {
+    var titreOrigine = document.title;
+    var fav = document.querySelector('link[rel="icon"]');
+    var favOrigine = fav ? fav.getAttribute('href') : 'favicon.png';
+    // Optionnel : remplacez par l'URL d'une icône Google Docs si vous voulez changer l'icône aussi
+    var favDocs = favOrigine;
+
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+            document.title = 'Document sans titre - Google Docs';
+            if (fav && favDocs) fav.setAttribute('href', favDocs);
+        } else {
+            document.title = titreOrigine;
+            if (fav) fav.setAttribute('href', favOrigine);
+        }
+    });
+})();
+</script>
 </body>
 </html>
