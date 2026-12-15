@@ -170,6 +170,18 @@ const THREE_URL = 'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.mi
 // REGISTRE DES JEUX ET CATÉGORIES
 // ============================================================
 const GAMES_REGISTRY = {
+  tir: {
+    title: 'Jeu de tir',
+    badge: 'DÉFENSE 2D',
+    category: 'action',
+    desc: 'Plante des légumes-guerriers, ramasse les lumières et repousse les momies, vampires et golems avant qu\'ils n\'atteignent ta maison !',
+    script: 'js/games/tir.js',
+    initFn: 'startTirGame',
+    controls: 'Clic : choisir une graine puis planter | Clic sur les lumières : les ramasser | 1-8 : choisir | X : pelle | P : pause',
+    needs3D: true,
+    disabled: false,
+    isNew: true
+  },
   angry: {
     title: 'ANGRY HERO',
     badge: 'PHYSIQUE 2D',
