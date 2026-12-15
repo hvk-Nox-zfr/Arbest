@@ -179,7 +179,7 @@ const GAMES_REGISTRY = {
     initFn: 'startTirGame',
     controls: 'Clic : choisir une graine puis planter | Clic sur les lumières : les ramasser | 1-8 : choisir | X : pelle | P : pause',
     needs3D: true,
-    disabled: false,
+    disabled: true,
     isNew: true
   },
   angry: {
